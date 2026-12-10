@@ -372,14 +372,14 @@ exports.updateResource = asyncHandler(async (req, res) => {
   if (!resource) throw new AppError('Resource not found', 404);
   if (!isOwnerOrAdmin(resource, req.user)) throw new AppError('You can only edit your own uploads', 403);
 
-  const { title, description, tags, category, unitId, academicYear } = req.body;
+  const { title, description, tags, category, unitId, academicYear, clearUnit } = req.body;
   const before = { title: resource.title, description: resource.description, category: resource.category, unit: String(resource.unit) };
 
-  if (category !== undefined || unitId !== undefined) {
+  if (category !== undefined || unitId !== undefined || clearUnit) {
     const subject = await Subject.findById(resource.subject);
     if (!subject) throw new AppError('Subject not found', 404);
     const nextCategory = category !== undefined ? category : resource.category;
-    const nextUnitId = unitId !== undefined ? unitId : resource.unit ? String(resource.unit) : null;
+    const nextUnitId = clearUnit ? null : unitId !== undefined ? unitId : resource.unit ? String(resource.unit) : null;
     const unit = resolveUnit(subject, nextUnitId, nextCategory);
     resource.category = nextCategory;
     resource.unit = unit ? unit._id : null;

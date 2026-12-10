@@ -3,7 +3,6 @@
 // never from anything the browser sends.
 
 const Resource = require('../models/Resource');
-const User = require('../models/User');
 const VerificationLog = require('../models/VerificationLog');
 const { AppError, asyncHandler } = require('../middleware/errorHandler');
 const { escapeRegex, collapse } = require('../utils/normalize');
@@ -231,4 +230,3 @@ exports.listSubjectsInQueue = asyncHandler(async (req, res) => {
   res.json({ success: true, data: rows.map((r) => ({ id: idOf(r._id), name: r.name, count: r.count })) });
 });
 
-exports.User = User; // (kept for tests)

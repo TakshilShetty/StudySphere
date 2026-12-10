@@ -134,7 +134,10 @@ SYNONYM_GROUPS.forEach((group, gi) => {
   });
 });
 SYN_PHRASES.sort((a, b) => b.toks.length - a.toks.length);
-const GROUP_ALTS = SYNONYM_GROUPS.map((group) => group.map(phraseTokens).filter((t) => t.length));
+const GROUP_ALTS = SYNONYM_GROUPS.map((group) => {
+  const seen = new Set();
+  return group.map(phraseTokens).filter((t) => t.length && !seen.has(t.join(' ')) && seen.add(t.join(' ')));
+});
 
 const INTENT_PHRASES = CATEGORY_INTENTS.flatMap((ci) =>
   ci.phrases.map((p) => ({ category: ci.category, toks: normalize(p).split(' ').filter(Boolean) }))
@@ -230,7 +233,8 @@ function parseQuery(raw, { vocabulary = null } = {}) {
     if (hit) {
       const original = toks.slice(i, i + hit.toks.length);
       const alts = [original, ...GROUP_ALTS[hit.group].filter((a) => a.join(' ') !== original.join(' '))];
-      concepts.push({ label: original.join(' '), alts, synonymAltsFrom: 1, fuzzyAltsFrom: alts.length });
+      // (GROUP_ALTS is already de-duplicated: "data structures" and "data structure" stem to one alternative)
+      concepts.push({ label: original.join(' '), alts, group: hit.group, synonymAltsFrom: 1, fuzzyAltsFrom: alts.length });
       i += hit.toks.length;
     } else {
       concepts.push({ label: toks[i], alts: [[toks[i]]], synonymAltsFrom: 1, fuzzyAltsFrom: 1 });
@@ -251,7 +255,10 @@ function parseQuery(raw, { vocabulary = null } = {}) {
         for (const f of fixes) {
           c.alts.push([f]);
           const syn = SYN_PHRASES.find((sp) => sp.toks.length === 1 && sp.toks[0] === f);
-          if (syn) GROUP_ALTS[syn.group].forEach((a) => c.alts.push(a));
+          if (syn) {
+            GROUP_ALTS[syn.group].forEach((a) => c.alts.push(a));
+            c.group = syn.group;
+          }
         }
         c.fuzzyAltsFrom = 1;
         c.synonymAltsFrom = c.alts.length;

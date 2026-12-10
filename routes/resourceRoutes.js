@@ -67,7 +67,7 @@ router.get('/:id', optionalAuth, validate({ params: idParam() }), ctrl.getResour
 router.get('/:id/preview', fileAccess, validate({ params: idParam() }), ctrl.previewFile);
 router.get('/:id/download', fileAccess, validate({ params: idParam() }), ctrl.downloadFile);
 
-router.put('/:id', protect, writeLimiter, validate({ params: idParam(), body: { title, description, tags, category, unitId: { type: 'objectId', label: 'Unit' }, academicYear } }), ctrl.updateResource);
+router.put('/:id', protect, writeLimiter, validate({ params: idParam(), body: { title, description, tags, category, unitId: { type: 'objectId', label: 'Unit' }, clearUnit: { type: 'boolean' }, academicYear } }), ctrl.updateResource);
 router.put('/:id/file', protect, uploadLimiter, validate({ params: idParam() }), uploadDocument('file'), ctrl.replaceFile);
 router.delete('/:id', protect, writeLimiter, validate({ params: idParam() }), ctrl.deleteResource);
 

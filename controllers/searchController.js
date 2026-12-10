@@ -6,7 +6,15 @@ const Review = require('../models/Review');
 const { asyncHandler } = require('../middleware/errorHandler');
 const { CATEGORY_VALUES, PUBLIC_MATCH } = require('../config/constants');
 const { toKey, collapse, escapeRegex } = require('../utils/normalize');
-const { parseQuery, retrievalTerms, scoreResource, tokens } = require('../utils/searchEngine');
+const { parseQuery, retrievalTerms, scoreResource, tokens, SYNONYM_GROUPS } = require('../utils/searchEngine');
+
+/** Human-readable synonyms for the "also matching" line ("dsa" -> "data structures and algorithms"). */
+const alsoMatching = (c) =>
+  c.group !== undefined
+    ? SYNONYM_GROUPS[c.group]
+        .filter((p, i, all) => p !== c.label && p.length > 2 && all.findIndex((q) => tokens(q).join(' ') === tokens(p).join(' ')) === i)
+        .slice(0, 2)
+    : c.alts.slice(1, 3).map((a) => a.join(' '));
 const { serializeResource, parsePagination, paginationMeta, idOf } = require('../utils/serialize');
 
 const CANDIDATE_CAP = 1500; // keyword searches rank at most this many matches in memory
@@ -177,7 +185,7 @@ exports.search = asyncHandler(async (req, res) => {
         unitNumber: parsed.units[0] || null,
         interpreted: {
           terms: parsed.concepts.map((c) => c.label),
-          expanded: parsed.concepts.filter((c) => c.alts.length > 1).map((c) => ({ term: c.label, also: c.alts.slice(1, 4).map((a) => a.join(' ')) })),
+          expanded: parsed.concepts.filter((c) => c.alts.length > 1).map((c) => ({ term: c.label, also: alsoMatching(c) })).filter((e) => e.also.length),
           units: parsed.units,
           semesters: parsed.semesters,
           categories: parsed.categories,
@@ -220,12 +228,12 @@ exports.suggest = asyncHandler(async (req, res) => {
 
   const data = [
     ...(parsed.didYouMean ? [{ type: 'correction', label: parsed.didYouMean, sublabel: 'Did you mean' }] : []),
-    ...subjects.map((s) => ({ type: 'subject', id: idOf(s), label: s.name, sublabel: `${s.course} · Sem ${s.semester} · ${s.university}`, code: s.code || null })),
+    ...subjects.map((s) => ({ type: 'subject', id: idOf(s), label: s.name, sublabel: `${s.course}, semester ${s.semester}, ${s.university}`, code: s.code || null })),
     ...scored.slice(0, 6).map((r) => ({
       type: 'resource',
       id: idOf(r),
       label: r.title,
-      sublabel: [r.subjectName, r.unitNumber ? `Unit ${r.unitNumber}` : null].filter(Boolean).join(' · '),
+      sublabel: [r.subjectName, r.unitNumber ? `unit ${r.unitNumber}` : null].filter(Boolean).join(', '),
       category: r.category,
       verified: r.verificationStatus === 'verified' && !!(r.verification && r.verification.log),
     })),
