@@ -12,6 +12,7 @@ const { getJwtSecret, UPLOAD } = require('./config/constants');
 const { sanitizeInput } = require('./middleware/validate');
 const { apiLimiter } = require('./middleware/rateLimit');
 const { notFound, errorHandler } = require('./middleware/errorHandler');
+const { upgradeOutdatedResources } = require('./utils/migrate');
 
 const isProd = process.env.NODE_ENV === 'production';
 const corsOrigins = (process.env.CORS_ORIGIN || '').split(',').map((s) => s.trim()).filter(Boolean);
@@ -68,14 +69,19 @@ app.use('/api/reports', require('./routes/reportRoutes'));
 app.use('/api/dashboard', require('./routes/dashboardRoutes'));
 app.use('/api/coverage', require('./routes/coverageRoutes'));
 app.use('/api/admin', require('./routes/adminRoutes'));
+app.use('/api/senior', require('./routes/seniorRoutes'));
+app.use('/api/notifications', require('./routes/notificationRoutes'));
 app.use('/api', notFound); // unknown /api/... paths return JSON 404
 
-// ── Frontend (the "public" folder from the frontend zip, if it is placed next to this file) ──
-// NOTE: uploaded PDFs are deliberately NOT served statically. They are only reachable through
+// ── Frontend ─────────────────────────────────────────────────────────────────
+// Served from ./frontend (or ./public if you prefer that layout).
+// NOTE: uploaded files are deliberately NOT served statically. They are only reachable through
 // /api/resources/:id/preview and /download, which enforce visibility rules.
-const PUBLIC_DIR = path.join(__dirname, 'public');
-if (fs.existsSync(PUBLIC_DIR)) {
-  app.use(express.static(PUBLIC_DIR, { extensions: ['html'], maxAge: isProd ? '1h' : 0 }));
+const PUBLIC_DIR = [path.join(__dirname, 'public'), path.join(__dirname, 'frontend')].find((d) => fs.existsSync(path.join(d, 'index.html')));
+if (PUBLIC_DIR) {
+  app.use(express.static(PUBLIC_DIR, { extensions: ['html'], maxAge: isProd ? '1h' : 0, index: 'index.html' }));
+  // Friendly URL for the Senior Verifier portal: /senior/login -> the app's senior login screen.
+  app.get(['/senior', '/senior/login'], (req, res) => res.redirect(302, req.path === '/senior' ? '/#/senior' : '/#/senior/login'));
 }
 
 app.use(notFound);
@@ -85,12 +91,15 @@ app.use(errorHandler);
 async function start() {
   getJwtSecret(); // fail fast if the secret is missing/weak
   await connectDB();
+  // Bring notes created by older versions up to date (verification status, search index...).
+  await upgradeOutdatedResources().catch((err) => console.error('Schema upgrade failed:', err.message));
 
   const port = Number(process.env.PORT) || 5000;
   const server = app.listen(port, () => {
     console.log(`StudySphere running on http://localhost:${port}`);
     console.log(`Uploads folder: ${UPLOAD.DIR}`);
-    if (!fs.existsSync(PUBLIC_DIR)) console.log('No "public" folder found: running as API only. Put the frontend folder here to serve the website too.');
+    if (!PUBLIC_DIR) console.log('No frontend folder found: running as API only.');
+    else console.log(`Senior Verifier portal: http://localhost:${port}/senior/login`);
   });
 
   const shutdown = (signal) => {

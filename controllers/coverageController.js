@@ -2,6 +2,7 @@ const Subject = require('../models/Subject');
 const Resource = require('../models/Resource');
 const { asyncHandler, AppError } = require('../middleware/errorHandler');
 const { CATEGORIES, CATEGORY_VALUES, CATEGORY_LABELS, WHOLE_SUBJECT_CATEGORIES, GAP_SEVERITY } = require('../config/constants');
+const { PUBLIC_MATCH } = require('../config/constants');
 const { toKey } = require('../utils/normalize');
 const { idOf } = require('../utils/serialize');
 
@@ -88,7 +89,7 @@ exports.getCoverage = asyncHandler(async (req, res) => {
   if (subjectId && !subjects.length) throw new AppError('Subject not found', 404);
 
   const rows = await Resource.aggregate([
-    { $match: { subject: { $in: subjects.map((s) => s._id) }, status: 'approved' } },
+    { $match: { subject: { $in: subjects.map((s) => s._id) }, ...PUBLIC_MATCH } },
     { $group: { _id: { subject: '$subject', unit: '$unit', category: '$category' }, count: { $sum: 1 } } },
   ]);
 

@@ -2,7 +2,7 @@ const router = require('express').Router();
 const ctrl = require('../controllers/authController');
 const { protect } = require('../middleware/auth');
 const { validate, idParam } = require('../middleware/validate');
-const { authLimiter } = require('../middleware/rateLimit');
+const { authLimiter, seniorLoginLimiter } = require('../middleware/rateLimit');
 
 const password = { type: 'password', required: true, min: 8, max: 72, label: 'Password' };
 // bcrypt only reads the first 72 bytes, so longer passwords are rejected rather than silently truncated.
@@ -35,6 +35,14 @@ router.post(
   ctrl.login
 );
 
+router.post(
+  '/senior/login',
+  seniorLoginLimiter,
+  validate({ body: { email: { type: 'email', required: true, label: 'Official email' }, password: { type: 'password', required: true, max: 72, label: 'Password' } } }),
+  ctrl.seniorLogin
+);
+
+router.post('/logout', protect, ctrl.logout);
 router.get('/me', protect, ctrl.me);
 
 router.put(

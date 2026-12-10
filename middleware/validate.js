@@ -131,4 +131,15 @@ const pageQuery = {
   limit: { type: 'int', min: 1, max: 50, default: 12 },
 };
 
-module.exports = { validate, sanitizeInput, idParam, pageQuery, OBJECT_ID };
+// bcrypt only reads the first 72 bytes, so longer passwords are rejected rather than silently truncated.
+const strongPassword = {
+  type: 'password',
+  required: true,
+  min: 8,
+  max: 72,
+  label: 'Password',
+  pattern: /^(?=.*[A-Za-z])(?=.*\d).+$/,
+  patternMessage: 'Password must contain at least one letter and one number',
+};
+
+module.exports = { validate, sanitizeInput, idParam, pageQuery, strongPassword, OBJECT_ID };

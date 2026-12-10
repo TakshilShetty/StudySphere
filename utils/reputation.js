@@ -4,7 +4,8 @@
 //   +/-  rating quality: (Bayesian rating - prior mean) * min(reviews, 20) * 3, floored at -10 per resource
 //   +1   per 5 downloads
 //   +2   per "helpful" vote on reviews the user wrote
-//   -15  per resource removed by moderators
+//   +10  per note genuinely verified by a Senior Verifier
+//   -15  per resource removed by moderators (rejected notes earn nothing)
 //
 // Reputation never goes below 0.
 
@@ -19,7 +20,7 @@ async function recalculateReputation(userId) {
   const uid = new mongoose.Types.ObjectId(String(userId));
 
   const resources = await Resource.find({ uploader: uid })
-    .select('status reviewCount bayesRating downloadCount')
+    .select('status verificationStatus verification.log reviewCount bayesRating downloadCount')
     .lean();
 
   let points = 0;
@@ -29,8 +30,9 @@ async function recalculateReputation(userId) {
       removed += 1;
       continue;
     }
-    if (r.status !== 'approved') continue;
+    if (r.status !== 'approved' || r.verificationStatus === 'rejected') continue;
     points += 5;
+    if (r.verificationStatus === 'verified' && r.verification && r.verification.log) points += 10;
     points += Math.max(-10, ((r.bayesRating ?? RANKING.PRIOR_MEAN) - RANKING.PRIOR_MEAN) * Math.min(r.reviewCount, 20) * 3);
     points += Math.floor((r.downloadCount || 0) / 5);
   }

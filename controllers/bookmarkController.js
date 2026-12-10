@@ -2,6 +2,7 @@ const Bookmark = require('../models/Bookmark');
 const Resource = require('../models/Resource');
 const { AppError, asyncHandler } = require('../middleware/errorHandler');
 const { serializeResource, parsePagination, paginationMeta } = require('../utils/serialize');
+const { PUBLIC_MATCH, isPublicResource } = require('../config/constants');
 
 // POST /api/bookmarks/:resourceId — toggles the bookmark and says which state it ended in.
 exports.toggleBookmark = asyncHandler(async (req, res) => {
@@ -10,8 +11,8 @@ exports.toggleBookmark = asyncHandler(async (req, res) => {
   const removed = await Bookmark.findOneAndDelete({ user: req.user._id, resource: resourceId });
   if (removed) return res.json({ success: true, message: 'Removed from your saved resources', data: { bookmarked: false } });
 
-  const resource = await Resource.findById(resourceId).select('status');
-  if (!resource || resource.status !== 'approved') throw new AppError('Resource not found', 404);
+  const resource = await Resource.findById(resourceId).select('status verificationStatus');
+  if (!resource || !isPublicResource(resource)) throw new AppError('Resource not found', 404);
 
   try {
     await Bookmark.create({ user: req.user._id, resource: resource._id });
@@ -36,12 +37,13 @@ exports.listBookmarks = asyncHandler(async (req, res) => {
   const marks = await Bookmark.find({ user: req.user._id }).sort({ createdAt: -1 }).limit(1000).lean();
   const savedAt = new Map(marks.map((m) => [String(m.resource), m.createdAt]));
 
-  const filter = { _id: { $in: marks.map((m) => m.resource) }, status: 'approved' };
+  const filter = { _id: { $in: marks.map((m) => m.resource) }, ...PUBLIC_MATCH };
   if (category) filter.category = category;
   const resources = await Resource.find(filter)
     .select('-file.hash -file.storedName')
     .populate('uploader', 'name reputation')
     .populate('subject', 'name code university course semester')
+    .populate('verification.verifiedBy', 'name designation department')
     .lean();
 
   resources.sort((a, b) => savedAt.get(String(b._id)) - savedAt.get(String(a._id)));

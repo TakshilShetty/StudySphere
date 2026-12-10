@@ -1,7 +1,7 @@
 const Subject = require('../models/Subject');
 const Resource = require('../models/Resource');
 const { AppError, asyncHandler } = require('../middleware/errorHandler');
-const { CATEGORY_VALUES } = require('../config/constants');
+const { CATEGORY_VALUES, PUBLIC_MATCH } = require('../config/constants');
 const { toKey, titleCase, collapse, escapeRegex, similarity } = require('../utils/normalize');
 const { serializeSubject, parsePagination, paginationMeta, idOf } = require('../utils/serialize');
 
@@ -59,7 +59,7 @@ exports.listSubjects = asyncHandler(async (req, res) => {
   ]);
 
   const counts = await Resource.aggregate([
-    { $match: { subject: { $in: subjects.map((s) => s._id) }, status: 'approved' } },
+    { $match: { subject: { $in: subjects.map((s) => s._id) }, ...PUBLIC_MATCH } },
     { $group: { _id: '$subject', count: { $sum: 1 } } },
   ]);
   const countMap = new Map(counts.map((c) => [String(c._id), c.count]));
@@ -95,7 +95,7 @@ exports.getSubject = asyncHandler(async (req, res) => {
   if (!subject) throw new AppError('Subject not found', 404);
 
   const rows = await Resource.aggregate([
-    { $match: { subject: subject._id, status: 'approved' } },
+    { $match: { subject: subject._id, ...PUBLIC_MATCH } },
     { $group: { _id: { unit: '$unit', category: '$category' }, count: { $sum: 1 } } },
   ]);
 

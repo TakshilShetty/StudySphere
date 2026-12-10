@@ -4,6 +4,9 @@
 //   npm run seed -- --force       -> WIPES all StudySphere collections, then seeds
 //   npm run seed:admin    -> only creates the admin account from ADMIN_* in .env (safe on real data)
 //
+// The demo also creates ONE Senior Verifier login (SENIOR_DEMO_* in .env) so the senior portal can
+// be tried. No verifications are faked: every note starts "Pending review" until a senior acts.
+//
 // The sample PDFs are tiny placeholder files generated here, so the demo works with no downloads.
 
 require('dotenv').config({ quiet: true });
@@ -20,6 +23,10 @@ const Resource = require('./models/Resource');
 const Review = require('./models/Review');
 const Bookmark = require('./models/Bookmark');
 const Report = require('./models/Report');
+const Notification = require('./models/Notification');
+const VerificationLog = require('./models/VerificationLog');
+const ViewHistory = require('./models/ViewHistory');
+const { syncResources } = require('./utils/migrate');
 const { toKey, titleCase } = require('./utils/normalize');
 const { recalculateResource } = require('./utils/ranking');
 const { recalculateReputation } = require('./utils/reputation');
@@ -190,8 +197,17 @@ async function createAdmin() {
   return admin;
 }
 
+async function createDemoSenior(admin) {
+  const email = (process.env.SENIOR_DEMO_EMAIL || 'senior@studysphere.test').toLowerCase();
+  const password = process.env.SENIOR_DEMO_PASSWORD || 'Senior@12345';
+  if (await User.exists({ email })) return;
+  await User.create({ name: 'Demo Senior Verifier', email, passwordHash: await User.hashPassword(password), role: 'senior', department: 'Computer Science', designation: 'Final-year student mentor', createdBy: admin._id });
+  console.log(`Senior Verifier created: ${email}`);
+}
+
 async function seedDemo() {
   const admin = await createAdmin();
+  await createDemoSenior(admin);
 
   const passwordHash = await User.hashPassword(STUDENT_PASSWORD);
   const students = [];
@@ -239,6 +255,8 @@ async function seedDemo() {
         unitNumber: unit ? unit.number : null,
         unitName: unit ? unit.name : null,
         uploader: students[uploaderIdx]._id,
+        uploaderName: students[uploaderIdx].name,
+        academicYear: daysAgo > 200 ? '2023-24' : '2024-25',
         file: { storedName, originalName: `${title.replace(/[^A-Za-z0-9 ]/g, '')}.pdf`, size: pdf.length, mimeType: 'application/pdf', hash: crypto.createHash('sha256').update(pdf).digest('hex') },
         tags,
         status: 'approved',
@@ -268,6 +286,9 @@ async function seedDemo() {
   await Resource.updateOne({ _id: resources[4]._id }, { $inc: { reportCount: 1 } });
   await Resource.updateOne({ _id: resources[13]._id }, { $inc: { reportCount: 1 } });
 
+  // Fill denormalised subject data, quality checks and the search index exactly as the live app does.
+  await syncResources({});
+
   // Compute ratings, trust scores and reputations exactly as the live app does.
   for (const r of resources) await recalculateResource(r._id);
   for (const s of students) await recalculateReputation(s._id);
@@ -276,16 +297,16 @@ async function seedDemo() {
 }
 
 async function wipe() {
-  for (const Model of [Report, Bookmark, Review, Resource, Subject, User]) await Model.deleteMany({});
+  for (const Model of [Notification, VerificationLog, ViewHistory, Report, Bookmark, Review, Resource, Subject, User]) await Model.deleteMany({});
   // Only delete PDFs inside the configured uploads folder.
   if (fs.existsSync(UPLOAD.DIR)) {
-    for (const f of fs.readdirSync(UPLOAD.DIR)) if (f.endsWith('.pdf')) fs.unlinkSync(path.join(UPLOAD.DIR, f));
+    for (const f of fs.readdirSync(UPLOAD.DIR)) if (/\.(pdf|docx|pptx|upload)$/.test(f)) fs.unlinkSync(path.join(UPLOAD.DIR, f));
   }
 }
 
 async function main() {
   await connectDB();
-  await Promise.all([User, Subject, Resource, Review, Bookmark, Report].map((m) => m.init())); // make sure indexes exist
+  await Promise.all([User, Subject, Resource, Review, Bookmark, Report, Notification, VerificationLog, ViewHistory].map((m) => m.init())); // make sure indexes exist
 
   if (args.has('--admin-only')) {
     await createAdmin();
@@ -308,6 +329,7 @@ async function main() {
   console.log('\nDemo logins:');
   console.log(`  Admin   ${process.env.ADMIN_EMAIL || 'admin@studysphere.test'} / ${process.env.ADMIN_PASSWORD || 'Admin@12345'}`);
   console.log(`  Student ${STUDENTS[0].email} / ${STUDENT_PASSWORD}   (also rahul@, meera@, karthik@, sneha@example.com)`);
+  console.log(`  Senior  ${process.env.SENIOR_DEMO_EMAIL || 'senior@studysphere.test'} / ${process.env.SENIOR_DEMO_PASSWORD || 'Senior@12345'}   (sign in at /senior/login)`);
   console.log('\nChange or delete these accounts before deploying anywhere public.\n');
 }
 
