@@ -6,7 +6,10 @@ const Report = require('../models/Report');
 const { AppError, asyncHandler } = require('../middleware/errorHandler');
 const { toKey, titleCase, escapeRegex, collapse } = require('../utils/normalize');
 const { recalculateReputation } = require('../utils/reputation');
+const VerificationLog = require('../models/VerificationLog');
 const { purgeResource } = require('./resourceController');
+const { syncResources } = require('../utils/migrate');
+const { SENIOR_EMAIL_DOMAINS } = require('../config/constants');
 const { serializeResource, serializeSubject, parsePagination, paginationMeta, idOf } = require('../utils/serialize');
 
 const logError = (label) => (err) => console.error(`${label}:`, err.message);
@@ -15,18 +18,24 @@ const logError = (label) => (err) => console.error(`${label}:`, err.message);
 
 // GET /api/admin/stats
 exports.stats = asyncHandler(async (req, res) => {
-  const [users, subjects, reviews, openReports, byStatus] = await Promise.all([
+  const [users, subjects, reviews, openReports, byStatus, byVerification, seniors] = await Promise.all([
     User.countDocuments(),
     Subject.countDocuments(),
     Review.countDocuments(),
     Report.countDocuments({ status: 'open' }),
     Resource.aggregate([{ $group: { _id: '$status', count: { $sum: 1 } } }]),
+    Resource.aggregate([{ $match: { status: { $ne: 'removed' } } }, { $group: { _id: '$verificationStatus', count: { $sum: 1 } } }]),
+    User.countDocuments({ role: 'senior', isActive: true }),
   ]);
+  const verification = { pending: 0, verified: 0, rejected: 0, changes_requested: 0 };
+  byVerification.forEach((v) => {
+    verification[v._id || 'pending'] = (verification[v._id || 'pending'] || 0) + v.count;
+  });
   const resources = { approved: 0, pending: 0, removed: 0 };
   byStatus.forEach((s) => {
     resources[s._id] = s.count;
   });
-  res.json({ success: true, data: { users, subjects, reviews, openReports, resources } });
+  res.json({ success: true, data: { users, subjects, reviews, openReports, resources, verification, seniors } });
 });
 
 // ── reports ──────────────────────────────────────────────────────────────────
@@ -174,7 +183,8 @@ exports.updateSubject = asyncHandler(async (req, res) => {
   if (semester !== undefined) subject.semester = semester;
   await subject.save(); // pre-validate hook refreshes the keys; the unique index blocks collisions
 
-  if (name !== undefined) await Resource.updateMany({ subject: subject._id }, { subjectName: subject.name });
+  // Subject name/code/semester are denormalised into each note's search index.
+  await syncResources({ subject: subject._id });
   res.json({ success: true, message: 'Subject updated', data: serializeSubject(subject) });
 });
 
@@ -207,7 +217,7 @@ exports.updateUnit = asyncHandler(async (req, res) => {
     unit.number = number;
   }
   await subject.save();
-  await Resource.updateMany({ subject: subject._id, unit: unit._id }, { unitName: unit.name, unitNumber: unit.number });
+  await syncResources({ subject: subject._id, unit: unit._id });
 
   res.json({ success: true, message: 'Unit updated', data: serializeSubject(subject) });
 });
@@ -250,8 +260,88 @@ exports.updateUser = asyncHandler(async (req, res) => {
 
   const user = await User.findById(req.params.id);
   if (!user) throw new AppError('User not found', 404);
+  // Senior Verifier accounts are created and managed only through /api/admin/seniors.
+  if (role !== undefined && (user.role === 'senior' || role === 'senior')) {
+    throw new AppError('Senior Verifier accounts are managed in the Seniors section', 400);
+  }
   if (isActive !== undefined) user.isActive = isActive;
   if (role !== undefined) user.role = role;
   await user.save();
   res.json({ success: true, message: 'User updated', data: user });
+});
+
+// ── senior verifiers (administrator-controlled) ─────────────────────────────
+
+function assertOfficialEmail(email) {
+  if (!SENIOR_EMAIL_DOMAINS.length) return;
+  const domain = email.split('@')[1] || '';
+  if (!SENIOR_EMAIL_DOMAINS.includes(domain)) {
+    throw new AppError(`Senior accounts must use an official email (${SENIOR_EMAIL_DOMAINS.map((d) => '@' + d).join(', ')})`, 400, { errors: { email: 'Not an official email domain' } });
+  }
+}
+
+const serializeSenior = (u, stats = {}) => ({
+  id: idOf(u),
+  name: u.name,
+  email: u.email,
+  department: u.department || null,
+  designation: u.designation || null,
+  isActive: u.isActive,
+  lastLoginAt: u.lastLoginAt || null,
+  createdAt: u.createdAt,
+  reviewed: stats.reviewed || 0,
+  verified: stats.verified || 0,
+});
+
+// GET /api/admin/seniors
+exports.listSeniors = asyncHandler(async (req, res) => {
+  const seniors = await User.find({ role: 'senior' }).sort({ createdAt: -1 }).lean();
+  const stats = await VerificationLog.aggregate([
+    { $match: { actor: { $in: seniors.map((s) => s._id) }, action: { $in: ['verified', 'rejected', 'changes_requested'] } } },
+    { $group: { _id: '$actor', reviewed: { $sum: 1 }, verified: { $sum: { $cond: [{ $eq: ['$action', 'verified'] }, 1, 0] } } } },
+  ]);
+  const byId = new Map(stats.map((s) => [String(s._id), s]));
+  res.json({ success: true, data: seniors.map((u) => serializeSenior(u, byId.get(String(u._id)))), allowedDomains: SENIOR_EMAIL_DOMAINS });
+});
+
+// POST /api/admin/seniors  { name, email, password, department?, designation? }
+exports.createSenior = asyncHandler(async (req, res) => {
+  const { name, email, password, department, designation } = req.body;
+  assertOfficialEmail(email);
+  if (await User.exists({ email })) {
+    throw new AppError('An account with this email already exists. Seniors need their own official account', 409, { errors: { email: 'Already registered' } });
+  }
+  const senior = await User.create({
+    name: collapse(name),
+    email,
+    passwordHash: await User.hashPassword(password),
+    role: 'senior',
+    department: department ? titleCase(department) : undefined,
+    designation: designation ? collapse(designation) : undefined,
+    createdBy: req.user._id,
+  });
+  res.status(201).json({ success: true, message: 'Senior Verifier account created', data: serializeSenior(senior) });
+});
+
+// PATCH /api/admin/seniors/:id  { name?, department?, designation?, isActive? }
+exports.updateSenior = asyncHandler(async (req, res) => {
+  const senior = await User.findOne({ _id: req.params.id, role: 'senior' });
+  if (!senior) throw new AppError('Senior account not found', 404);
+  const { name, department, designation, isActive } = req.body;
+  if (name !== undefined) senior.name = collapse(name);
+  if (department !== undefined) senior.department = titleCase(department);
+  if (designation !== undefined) senior.designation = collapse(designation);
+  if (isActive !== undefined) senior.isActive = isActive;
+  await senior.save();
+  res.json({ success: true, message: isActive === false ? 'Senior account deactivated' : 'Senior account updated', data: serializeSenior(senior) });
+});
+
+// POST /api/admin/seniors/:id/reset-password  { password }
+exports.resetSeniorPassword = asyncHandler(async (req, res) => {
+  const senior = await User.findOne({ _id: req.params.id, role: 'senior' }).select('+passwordHash');
+  if (!senior) throw new AppError('Senior account not found', 404);
+  senior.passwordHash = await User.hashPassword(req.body.password);
+  senior.passwordChangedAt = new Date(); // signs the senior out everywhere
+  await senior.save();
+  res.json({ success: true, message: 'Password reset. Share it with the senior through a secure channel' });
 });

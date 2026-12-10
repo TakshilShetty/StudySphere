@@ -4,6 +4,7 @@ const Resource = require('../models/Resource');
 const { AppError, asyncHandler } = require('../middleware/errorHandler');
 const { refreshStats } = require('../utils/ranking');
 const { recalculateReputation } = require('../utils/reputation');
+const { isPublicResource } = require('../config/constants');
 const { serializeUploader, serializeResource, parsePagination, paginationMeta, idOf, round } = require('../utils/serialize');
 
 const SORTS = {
@@ -31,8 +32,8 @@ function serializeReview(review, viewerId) {
 }
 
 async function loadReviewableResource(resourceId) {
-  const resource = await Resource.findById(resourceId).select('status uploader');
-  if (!resource || resource.status !== 'approved') throw new AppError('Resource not found', 404);
+  const resource = await Resource.findById(resourceId).select('status verificationStatus uploader');
+  if (!resource || !isPublicResource(resource)) throw new AppError('Resource not found', 404);
   return resource;
 }
 

@@ -10,5 +10,7 @@ function requireRole(...roles) {
 }
 
 const adminOnly = requireRole('admin');
+// Only real Senior Verifier accounts (role read from the database by `protect`, never from the client).
+const seniorOnly = requireRole('senior');
 
-module.exports = { requireRole, adminOnly };
+module.exports = { requireRole, adminOnly, seniorOnly };

@@ -25,7 +25,13 @@ const GAP_SEVERITY = {
 };
 
 // ── Enums ────────────────────────────────────────────────────────────────────
-const ROLES = ['student', 'admin'];
+// "senior" = Senior Verifier. Never assignable through registration; created only by an admin.
+const ROLES = ['student', 'senior', 'admin'];
+const VERIFICATION_STATUS = ['pending', 'verified', 'rejected', 'changes_requested'];
+const VERIFICATION_ACTIONS = ['verified', 'rejected', 'changes_requested', 'resubmitted', 'reset'];
+// What students see on a note. Computed from stored checks + verification (see utils/quality.js).
+const QUALITY_LEVELS = { verified: 'Verified', pending_review: 'Pending review', complete: 'Complete', needs_info: 'Needs more information' };
+const ACADEMIC_YEAR_PATTERN = /^(19|20)\d{2}(-(\d{2}|(19|20)\d{2}))?$/;
 const RESOURCE_STATUS = ['approved', 'pending', 'removed'];
 const REPORT_REASONS = ['inappropriate', 'copyright', 'wrong_content', 'spam', 'low_quality', 'duplicate', 'other'];
 const REPORT_STATUS = ['open', 'resolved', 'dismissed'];
@@ -72,6 +78,23 @@ const SETTINGS = {
   REPORT_AUTO_HIDE_THRESHOLD: posInt(process.env.REPORT_AUTO_HIDE_THRESHOLD, 5),
 };
 
+// Public visibility: published by moderation AND not rejected by a senior verifier.
+const PUBLIC_MATCH = Object.freeze({ status: 'approved', verificationStatus: { $ne: 'rejected' } });
+const isPublicResource = (r) => !!r && r.status === 'approved' && r.verificationStatus !== 'rejected';
+
+// Optional: only allow senior accounts on these email domains, e.g. "rvce.edu.in,vcetputtur.ac.in".
+const SENIOR_EMAIL_DOMAINS = (process.env.SENIOR_EMAIL_DOMAINS || '')
+  .split(',')
+  .map((d) => d.trim().toLowerCase().replace(/^@/, ''))
+  .filter(Boolean);
+
+// Accepted upload types. Content is verified by magic bytes in utils/fileInspect.js, never by extension alone.
+const FILE_TYPES = {
+  pdf: { mime: 'application/pdf', ext: '.pdf', label: 'PDF' },
+  docx: { mime: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', ext: '.docx', label: 'Word document' },
+  pptx: { mime: 'application/vnd.openxmlformats-officedocument.presentationml.presentation', ext: '.pptx', label: 'PowerPoint' },
+};
+
 const PAGINATION = { DEFAULT_LIMIT: 12, MAX_LIMIT: 50 };
 
 const JWT_EXPIRES_IN = process.env.JWT_EXPIRES_IN || '7d';
@@ -93,6 +116,14 @@ module.exports = {
   WHOLE_SUBJECT_CATEGORIES,
   GAP_SEVERITY,
   ROLES,
+  VERIFICATION_STATUS,
+  VERIFICATION_ACTIONS,
+  QUALITY_LEVELS,
+  ACADEMIC_YEAR_PATTERN,
+  PUBLIC_MATCH,
+  isPublicResource,
+  SENIOR_EMAIL_DOMAINS,
+  FILE_TYPES,
   RESOURCE_STATUS,
   REPORT_REASONS,
   REPORT_STATUS,
