@@ -1,22 +1,20 @@
+'use strict';
 const mongoose = require('mongoose');
 
 const reviewSchema = new mongoose.Schema(
   {
+    material: { type: mongoose.Schema.Types.ObjectId, ref: 'Material', required: true },
     user: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true },
-    resource: { type: mongoose.Schema.Types.ObjectId, ref: 'Resource', required: true },
-    rating: { type: Number, required: true, min: 1, max: 5, validate: { validator: Number.isInteger, message: 'Rating must be a whole number from 1 to 5' } },
-    comment: { type: String, trim: true, maxlength: 1500, default: '' },
-
-    // "Was this review helpful?" feedback
-    helpfulBy: { type: [mongoose.Schema.Types.ObjectId], default: [], select: false },
-    helpfulCount: { type: Number, default: 0, min: 0 },
+    userName: { type: String, default: '' },
+    rating: { type: Number, required: true, min: 1, max: 5 },
+    comment: { type: String, trim: true, maxlength: 1000, default: '' },
   },
   { timestamps: true }
 );
 
-// One review per user per resource (they can edit it, not duplicate it).
-reviewSchema.index({ user: 1, resource: 1 }, { unique: true });
-reviewSchema.index({ resource: 1, createdAt: -1 });
-reviewSchema.index({ resource: 1, helpfulCount: -1 });
+/** One review per user per material; a second submission edits the first. */
+reviewSchema.index({ material: 1, user: 1 }, { unique: true });
+reviewSchema.index({ material: 1, createdAt: -1 });
+reviewSchema.index({ user: 1, createdAt: -1 });
 
 module.exports = mongoose.model('Review', reviewSchema);

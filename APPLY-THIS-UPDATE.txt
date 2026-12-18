@@ -1,0 +1,96 @@
+StudySphere V2 — update 1
+=========================
+
+This REPLACES the smaller update sent earlier. If you already applied that one,
+applying this one on top is fine: it contains the same fixes plus the redesign.
+
+
+WHAT CHANGED
+------------
+
+Fixed — the scheme dead-end
+  Choosing "2025 Scheme" with any year past the first offered no branches at
+  all, because the later-year branches lived under a separate "2022 Scheme".
+  There is now ONE scheme and the chooser is gone entirely. Setup asks for your
+  year first, then your branch.
+
+Fixed — eight fabricated course codes
+  For ECE and third-year CS the source data carries no course code (the folders
+  are named "analog", "DBMS", "TOC"). Codes had been filled in that came from
+  no source at all. Those subjects now show no code until a real one is added
+  from the admin catalogue.
+
+Fixed — the C++ collision
+  "C++ Programming" and "C Programming" normalised to the same key, so one
+  silently overwrote the other and the catalogue was a subject short.
+
+Fixed — unreadable buttons in dark mode
+  Solid green and red buttons used white labels. In dark mode those colours
+  invert to light tints, so "Open the queue" was running at about 1.8:1
+  contrast against the 4.5:1 minimum. Each solid colour now carries its own
+  readable foreground. Measured after the fix: 9.4:1 in dark, 5.5:1 in light.
+
+Redesigned — the interface
+  - Subject cards replace the flat hairline grid. Each one now shows a
+    COVERAGE STRIP: one segment per unit, grey when empty, indigo when it
+    holds material, emerald when a senior has verified something in it. You
+    can see which units are still bare before an exam at a glance.
+  - The dashboard opens with a context band: your branch, year and semester,
+    then subjects / units covered / materials / senior verified.
+  - Unit pages: the four category counts are now cards with large figures and
+    a clear selected state.
+  - Subject pages: unit rows are spaced cards, dashed while a unit is empty,
+    and the number badge turns emerald once something in it is verified.
+  - Lists and grids animate in with a short stagger; cards lift slightly on
+    hover; buttons respond to a press. All of it is disabled automatically if
+    the operating system asks for reduced motion.
+  - Subject initials no longer count connective words, so "ADLD and Computer
+    Organisation" reads AD rather than AA.
+
+
+HOW TO APPLY
+------------
+
+1. Extract this folder OVER your project, keeping the folder structure. Every
+   file lands on top of an existing one; nothing is added or removed.
+
+   Backend:
+     utils\normalize.js
+     seeds\academics.js
+     scripts\seed-academics.js
+     tests\unit\categories.test.js
+
+   Frontend:
+     client\tailwind.config.js
+     client\src\index.css
+     client\src\components\ui\index.tsx
+     client\src\components\SubjectCard.tsx
+     client\src\components\MaterialCard.tsx
+     client\src\pages\Setup.tsx  Browse.tsx  Upload.tsx
+     client\src\pages\Dashboard.tsx  Unit.tsx  Subject.tsx  Search.tsx
+     client\src\pages\senior\Dashboard.tsx  Queue.tsx
+     client\src\pages\admin\Overview.tsx
+
+   (Delete this text file afterwards; it is not part of the project.)
+
+2. Stop the server with Ctrl+C, then:
+
+     npm run test:unit        expect: 64 tests, 64 pass
+     npm run seed:academics   retires the old 2022 scheme and its subjects
+     npm run client:build     expect: built in a few seconds
+     npm run dev              start it again
+
+3. Hard-refresh the browser with Ctrl+Shift+R. Without that you will keep
+   seeing the old stylesheet and wonder why nothing changed.
+
+
+WHAT THE RESEED DOES TO YOUR DATA
+---------------------------------
+
+It removes records that have left the catalogue: the 2022 scheme, its two
+duplicate cycle groups, and any subject under them. It only ever deletes
+something holding no material, so an upload can never be orphaned; anything
+still in use is reported and kept.
+
+If your account's saved branch was one of the retired ones, your academic setup
+resets and you will be asked to choose again. Your uploads are untouched.

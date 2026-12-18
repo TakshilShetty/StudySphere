@@ -1,134 +1,198 @@
-// Shapes database documents into the JSON the frontend receives.
-// Internal fields (file hash, stored filename, __v) are never exposed.
-
-const { CATEGORY_LABELS, badgeFor, PAGINATION, QUALITY_LEVELS, FILE_TYPES } = require('../config/constants');
-const { qualityLevel, isGenuinelyVerified } = require('./quality');
-
-const round = (n, d = 2) => Math.round((Number(n) || 0) * 10 ** d) / 10 ** d;
-const plain = (doc) => (doc && typeof doc.toObject === 'function' ? doc.toObject() : doc);
-const idOf = (v) => (v && v._id ? String(v._id) : v ? String(v) : null);
-
-function serializeUploader(u) {
-  if (!u || u.name === undefined) return u ? { id: idOf(u) } : null;
-  return { id: idOf(u), name: u.name, reputation: u.reputation || 0, badge: badgeFor(u.reputation || 0) };
-}
-
-function serializeSubjectRef(s) {
-  if (!s || s.name === undefined) return s ? { id: idOf(s) } : null;
-  return {
-    id: idOf(s),
-    name: s.name,
-    code: s.code || null,
-    university: s.university,
-    course: s.course,
-    semester: s.semester,
-  };
-}
-
-const personRef = (p) => (p && p.name !== undefined ? { id: idOf(p), name: p.name, designation: p.designation || null, department: p.department || null } : null);
+'use strict';
+const { CATEGORY_LABELS } = require('../config/constants');
+const { qualityLabel } = require('./quality');
 
 /**
- * Verification block. Public viewers see the badge and the verifier's comment; the uploader,
- * seniors and admins (privateView) also see rejection reasons and requested changes.
+ * Shapes a material for the API.
+ *
+ * The badge flag is computed here from stored verification evidence, so a
+ * client cannot ask for one and a pending item can never be presented as
+ * verified. Reviewer identity is included only on the detail view.
  */
-function serializeVerification(r, privateView = false) {
-  const v = r.verification || {};
-  const status = r.verificationStatus || 'pending';
-  const verified = isGenuinelyVerified(r);
-  const out = { status: verified ? 'verified' : status === 'verified' ? 'pending' : status, isVerified: verified };
-  if (verified) {
-    out.verifiedAt = v.verifiedAt;
-    out.verifiedBy = personRef(v.verifiedBy);
-    out.comment = v.comment || '';
+function serializeMaterial(material, { viewer = null, detailed = false } = {}) {
+  if (!material) return null;
+  const m = typeof material.toObject === 'function' ? material.toObject({ virtuals: true }) : material;
+
+  const badgeIsGenuine =
+    m.verificationStatus === 'verified' &&
+    !!m.verification?.record &&
+    !!m.verification?.verifiedBy &&
+    m.verification?.verifiedRevision === m.revision;
+
+  const isOwner = viewer && String(m.uploader?._id || m.uploader) === String(viewer._id);
+  const isStaff = viewer && (viewer.role === 'admin' || viewer.role === 'senior');
+
+  const out = {
+    id: String(m._id),
+    title: m.title,
+    description: m.description,
+    category: m.category,
+    categoryLabel: CATEGORY_LABELS[m.category] || m.category,
+
+    academic: {
+      schemeId: String(m.scheme?._id || m.scheme || ''),
+      schemeName: m.schemeName,
+      groupId: String(m.group?._id || m.group || ''),
+      groupName: m.groupName,
+      groupCode: m.groupCode,
+      subjectId: String(m.subject?._id || m.subject || ''),
+      subjectName: m.subjectName,
+      subjectCode: m.subjectCode,
+      unitId: String(m.unit || ''),
+      unitNumber: m.unitNumber,
+      unitName: m.unitName,
+      yearOfStudy: m.yearOfStudy,
+      semester: m.semester,
+    },
+    examSession: m.examSession,
+
+    uploader: { id: String(m.uploader?._id || m.uploader || ''), name: m.uploaderName || m.uploader?.name || 'Unknown' },
+    file: m.file
+      ? { originalName: m.file.originalName, size: m.file.size, kind: m.file.kind, pageCount: m.file.pageCount }
+      : null,
+    externalLink: m.externalLink ? { url: m.externalLink.url, provider: m.externalLink.provider, note: m.externalLink.note } : null,
+    tags: m.tags || [],
+
+    isVerified: badgeIsGenuine,
+    verificationStatus: m.verificationStatus,
+    verificationLabel: qualityLabel(m),
+    revision: m.revision,
+
+    stats: {
+      avgRating: Number((m.avgRating || 0).toFixed(2)),
+      reviewCount: m.reviewCount || 0,
+      downloadCount: m.downloadCount || 0,
+      viewCount: m.viewCount || 0,
+    },
+    createdAt: m.createdAt,
+    updatedAt: m.updatedAt,
+  };
+
+  // Who verified it, and when, is shown on the detail view only.
+  if (badgeIsGenuine) {
+    out.verifiedBy = { name: m.verification.verifiedByName || '', at: m.verification.verifiedAt };
   }
-  if (privateView) {
-    out.reviewedAt = v.reviewedAt || null;
-    out.reviewedBy = personRef(v.reviewedBy);
-    if (!verified && v.comment) out.feedback = v.comment;
-    out.revision = r.revision || 1;
-    out.resubmittedAt = r.resubmittedAt || null;
+
+  if (detailed) {
+    out.quality = { missing: m.quality?.missing || [], score: m.quality?.score || 0, checks: m.quality?.checks || {} };
+    out.sourceLabel = m.sourceLabel || '';
+    out.sourceUrl = m.sourceUrl || '';
+    out.licenceNote = m.licenceNote || '';
+    out.isSample = !!m.isSample;
+  }
+
+  // Review feedback is private to the uploader and to staff.
+  if (isOwner || isStaff) {
+    out.moderationStatus = m.moderationStatus;
+    out.reviewFeedback = m.verification?.comment || '';
+    out.reviewedAt = m.verification?.reviewedAt || null;
+    out.resubmittedAt = m.resubmittedAt || null;
+  }
+  if (isStaff) {
+    out.reportCount = m.reportCount || 0;
+    out.hiddenByReports = !!m.hiddenByReports;
+    out.uploaderEmail = m.uploader?.email || undefined;
+  }
+
+  return out;
+}
+
+/** Shapes a subject, including per-unit counts. */
+function serializeSubject(subject, { includeUnits = true } = {}) {
+  if (!subject) return null;
+  const s = typeof subject.toObject === 'function' ? subject.toObject({ virtuals: true }) : subject;
+  const out = {
+    id: String(s._id),
+    name: s.name,
+    code: s.code,
+    slug: s.slug,
+    acronym: s.acronym,
+    yearOfStudy: s.yearOfStudy,
+    semester: s.semester,
+    electiveGroup: s.electiveGroup,
+    credits: s.credits,
+    unitCount: (s.units || []).length,
+    materialCount: s.materialCount || 0,
+    verifiedCount: s.verifiedCount || 0,
+    syllabusVerified: !!s.syllabusVerified,
+    source: s.source || '',
+    sourceUrl: s.sourceUrl || '',
+    note: s.note || '',
+    groupId: String(s.group?._id || s.group || ''),
+    groupName: s.group?.label || '',
+    schemeId: String(s.scheme?._id || s.scheme || ''),
+    schemeName: s.scheme?.name || '',
+  };
+  if (includeUnits) {
+    out.units = (s.units || [])
+      .slice()
+      .sort((a, b) => a.number - b.number)
+      .map((u) => ({
+        id: String(u._id),
+        number: u.number,
+        name: u.name,
+        titleVerified: !!u.titleVerified,
+        materialCount: u.materialCount || 0,
+        verifiedCount: u.verifiedCount || 0,
+      }));
   }
   return out;
 }
 
-function serializeQuality(r, privateView = false) {
-  const level = qualityLevel(r);
-  const q = r.quality || {};
-  return { level, label: QUALITY_LEVELS[level], missing: q.missing || [], ...(privateView && { checks: q.checks || {} }) };
+function serializeGroup(group) {
+  if (!group) return null;
+  const g = typeof group.toObject === 'function' ? group.toObject() : group;
+  return {
+    id: String(g._id),
+    kind: g.kind,
+    code: g.code,
+    label: g.label,
+    shortLabel: g.shortLabel,
+    slug: g.slug,
+    yearsOfStudy: g.yearsOfStudy || [],
+    semesters: g.semesters || [],
+    isCatalogued: !!g.isCatalogued,
+    note: g.note || '',
+    schemeId: String(g.scheme?._id || g.scheme || ''),
+  };
 }
 
-function serializeResource(resource, extra = {}, { privateView = false } = {}) {
-  const r = plain(resource);
-  const id = idOf(r);
-  const kind = (r.file && r.file.kind) || 'pdf';
+function serializeUser(user) {
+  if (!user) return null;
+  const u = typeof user.toJSON === 'function' ? user.toJSON() : user;
   return {
-    id,
-    title: r.title,
-    description: r.description || '',
-    category: r.category,
-    categoryLabel: CATEGORY_LABELS[r.category],
-    subject: serializeSubjectRef(r.subject),
-    unit: r.unit ? { id: idOf(r.unit), number: r.unitNumber, name: r.unitName } : null,
-    uploader: serializeUploader(r.uploader),
-    file: r.file ? { originalName: r.file.originalName, size: r.file.size, mimeType: r.file.mimeType, kind, kindLabel: FILE_TYPES[kind] ? FILE_TYPES[kind].label : 'File', pageCount: r.file.pageCount || null, previewable: kind === 'pdf' } : null,
-    university: r.university || (r.subject && r.subject.university) || null,
-    course: r.course || (r.subject && r.subject.course) || null,
-    semester: r.semester || (r.subject && r.subject.semester) || null,
-    academicYear: r.academicYear || null,
-    verification: serializeVerification(r, privateView),
-    quality: serializeQuality(r, privateView),
-    tags: r.tags || [],
-    status: r.status,
-    moderationNote: r.moderationNote || undefined,
-    avgRating: round(r.avgRating),
-    reviewCount: r.reviewCount || 0,
-    downloadCount: r.downloadCount || 0,
-    viewCount: r.viewCount || 0,
-    score: round(r.score),
+    id: String(u.id || u._id),
+    name: u.name,
+    email: u.email,
+    role: u.role,
+    usn: u.usn || '',
+    department: u.department || '',
+    designation: u.designation || '',
+    reputation: u.reputation || 0,
+    badge: u.badge,
+    isActive: u.isActive !== false,
+    preferences: u.preferences || {},
+    createdAt: u.createdAt,
+    lastLoginAt: u.lastLoginAt,
+  };
+}
+
+function serializeVerificationRecord(record) {
+  if (!record) return null;
+  const r = typeof record.toObject === 'function' ? record.toObject() : record;
+  return {
+    id: String(r._id),
+    action: r.action,
+    fromStatus: r.fromStatus,
+    toStatus: r.toStatus,
+    comment: r.comment || '',
+    revision: r.revision,
+    actor: { id: String(r.actor?._id || r.actor || ''), name: r.actorName || r.actor?.name || '', role: r.actorRole || '' },
+    materialTitle: r.materialTitle,
+    subjectName: r.subjectName,
+    unitNumber: r.unitNumber,
     createdAt: r.createdAt,
-    updatedAt: r.updatedAt,
-    previewUrl: `/api/resources/${id}/preview`,
-    downloadUrl: `/api/resources/${id}/download`,
-    ...extra,
   };
 }
 
-function serializeSubject(subject) {
-  const s = plain(subject);
-  return {
-    id: idOf(s),
-    university: s.university,
-    course: s.course,
-    semester: s.semester,
-    name: s.name,
-    code: s.code || null,
-    acronym: s.acronym ? s.acronym.toUpperCase() : null,
-    units: (s.units || [])
-      .map((u) => ({ id: idOf(u), number: u.number, name: u.name }))
-      .sort((a, b) => a.number - b.number),
-    createdAt: s.createdAt,
-  };
-}
-
-function parsePagination(query = {}) {
-  const page = Math.max(1, parseInt(query.page, 10) || 1);
-  const limit = Math.min(PAGINATION.MAX_LIMIT, Math.max(1, parseInt(query.limit, 10) || PAGINATION.DEFAULT_LIMIT));
-  return { page, limit, skip: (page - 1) * limit };
-}
-
-function paginationMeta(page, limit, total) {
-  return { page, limit, total, totalPages: Math.max(1, Math.ceil(total / limit)) };
-}
-
-module.exports = {
-  serializeResource,
-  serializeVerification,
-  personRef,
-  serializeSubject,
-  serializeUploader,
-  serializeSubjectRef,
-  parsePagination,
-  paginationMeta,
-  idOf,
-  round,
-};
+module.exports = { serializeMaterial, serializeSubject, serializeGroup, serializeUser, serializeVerificationRecord };

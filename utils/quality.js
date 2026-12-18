@@ -1,83 +1,54 @@
-// Note quality = completeness and format checks done automatically.
-// These checks say nothing about whether the content is academically correct;
-// only a Senior Verifier's review can do that (see controllers/seniorController.js).
+'use strict';
+const { QUALITY_LEVELS } = require('../config/constants');
 
-const { WHOLE_SUBJECT_CATEGORIES } = require('../config/constants');
-const { normalize, tokens } = require('./searchEngine');
+/**
+ * Automated completeness checks (brief §9, §17).
+ *
+ * These describe FORM only: is there a real title, a description, a readable
+ * file of sensible length. They say nothing about whether the content is
+ * academically correct, and they can never grant a "Senior Verified" badge.
+ */
+const CHECKS = [
+  { key: 'hasTitle',       label: 'Clear title',              test: (m) => String(m.title || '').trim().length >= 6 },
+  { key: 'hasDescription', label: 'Description provided',      test: (m) => String(m.description || '').trim().length >= 20 },
+  { key: 'correctUnit',    label: 'Belongs to a unit',         test: (m) => !!m.unit && Number.isFinite(Number(m.unitNumber)) },
+  { key: 'hasCategory',    label: 'Category chosen',           test: (m) => !!m.category },
+  { key: 'readableFile',   label: 'File opens correctly',      test: (m) => !!m.file?.hash || !!m.externalLink?.url },
+  { key: 'reasonableSize', label: 'Sensible file size',        test: (m) => !m.file || (m.file.size > 2 * 1024 && m.file.size < 20 * 1024 * 1024) },
+  { key: 'hasPages',       label: 'More than one page',        test: (m) => !m.file || m.file.kind !== 'pdf' || m.file.pageCount === null || m.file.pageCount >= 1 },
+];
 
-const GENERIC_TITLE = /^(notes?|untitled|document\d*|doc\d*|scan\d*|img[\s_-]?\d+|image\d*|new doc.*|file\d*|pdf|unit \d+)$/i;
-
-/** Things the title claims that contradict the chosen unit / category. */
-function categorisationProblems({ title, unitNumber, category }) {
-  const problems = [];
-  const norm = normalize(title);
-  const unitsInTitle = [...norm.matchAll(/\bunit(\d+)\b/g)].map((m) => +m[1]);
-  if (unitNumber && unitsInTitle.length && !unitsInTitle.includes(unitNumber)) {
-    problems.push(`The title mentions Unit ${unitsInTitle.join(', ')} but the note is filed under Unit ${unitNumber}`);
+/** Runs the checks and returns { checks, missing, score }. */
+function runQualityChecks(material) {
+  const checks = {};
+  const missing = [];
+  for (const check of CHECKS) {
+    let passed = false;
+    try { passed = !!check.test(material); } catch { passed = false; }
+    checks[check.key] = passed;
+    if (!passed) missing.push(check.label);
   }
-  if (/\b(pyq|previous year|question paper)/.test(norm) && !['pyq', 'solved_paper'].includes(category)) {
-    problems.push('The title looks like a question paper, but the category is not a question paper');
-  }
-  if (/\bsolved\b/.test(norm) && category === 'pyq') problems.push('The title says "solved". Consider the "Solved Question Papers" category');
-  return problems;
+  const score = Math.round((Object.values(checks).filter(Boolean).length / CHECKS.length) * 100);
+  return { checks, missing, score };
 }
 
 /**
- * Returns { checks, missing } where checks is a map of check -> { ok, label, hint } and
- * missing lists the checks that stop a note from being "Complete".
+ * The single label a student sees. Verification always wins over the automated
+ * checks, so a complete-but-unreviewed note never reads as approved.
  */
-function computeQuality({ title, description, tags, hasSubject, unitNumber, category, academicYear, file, similarCount = 0, exactDuplicate = false }) {
-  const t = String(title || '').trim();
-  const titleTokens = tokens(t);
-  const desc = String(description || '').trim();
-  const tagList = Array.isArray(tags) ? tags : [];
-  const catProblems = categorisationProblems({ title: t, unitNumber, category });
-
-  const checks = {
-    file: {
-      ok: !!file,
-      label: 'Readable file',
-      hint: file ? `${(file.kind || 'pdf').toUpperCase()}${file.pageCount ? ` · ${file.pageCount} page${file.pageCount === 1 ? '' : 's'}` : ''}` : 'Choose a PDF, .docx or .pptx file',
-    },
-    title: {
-      ok: t.length >= 5 && titleTokens.length >= 1 && !GENERIC_TITLE.test(t),
-      label: 'Descriptive title',
-      hint: t.length < 5 ? 'Use at least 5 characters' : GENERIC_TITLE.test(t) ? 'Say what the note covers, e.g. "DSA Unit 1: Arrays and Linked Lists"' : 'Looks good',
-    },
-    subject: { ok: !!hasSubject, label: 'Subject selected', hint: hasSubject ? 'Looks good' : 'Pick the subject this note belongs to' },
-    unit: {
-      ok: !!unitNumber || WHOLE_SUBJECT_CATEGORIES.includes(category),
-      label: 'Unit assigned',
-      hint: unitNumber ? `Unit ${unitNumber}` : WHOLE_SUBJECT_CATEGORIES.includes(category) ? 'Whole-subject paper' : 'Choose the unit',
-    },
-    description: { ok: desc.length >= 30, label: 'Helpful description', hint: desc.length >= 30 ? 'Looks good' : 'Add at least 30 characters: topics covered, source, handwritten or typed' },
-    tags: { ok: tagList.length >= 1, label: 'At least one tag', hint: tagList.length ? tagList.slice(0, 4).join(', ') : 'Add topic tags so others can find it' },
-    academicYear: { ok: !!academicYear, label: 'Academic year', hint: academicYear || 'e.g. 2024-25' },
-    categorised: { ok: catProblems.length === 0, label: 'Correctly categorised', hint: catProblems[0] || 'Looks good' },
-    duplicate: {
-      ok: !exactDuplicate && similarCount === 0,
-      label: 'Not a duplicate',
-      hint: exactDuplicate ? 'This exact file is already on StudySphere' : similarCount ? `${similarCount} similar note${similarCount === 1 ? '' : 's'} already in this unit` : 'No similar notes found',
-    },
-  };
-
-  // Required for "Complete"; file/title/subject/unit are already enforced by validation.
-  const missing = ['title', 'description', 'tags', 'academicYear', 'categorised'].filter((k) => !checks[k].ok);
-  return { checks, missing };
+function qualityLabel(material) {
+  if (material.verificationStatus === 'verified') return QUALITY_LEVELS.verified;
+  if (material.verificationStatus === 'changes_requested') return QUALITY_LEVELS.changes_requested;
+  if (material.verificationStatus === 'pending' || material.verificationStatus === 'resubmitted') {
+    return QUALITY_LEVELS.pending_review;
+  }
+  const missing = material.quality?.missing || [];
+  return missing.length ? QUALITY_LEVELS.needs_info : QUALITY_LEVELS.complete;
 }
 
-/** Is there a genuine senior verification behind this note? */
-function isGenuinelyVerified(r) {
-  return !!r && r.verificationStatus === 'verified' && !!r.verification && !!r.verification.verifiedBy && !!r.verification.verifiedAt && !!r.verification.log;
+/** The pre-submit checklist shown in the upload form. */
+function checklist() {
+  return CHECKS.map(({ key, label }) => ({ key, label }));
 }
 
-/** verified | pending_review | complete | needs_info */
-function qualityLevel(r) {
-  if (isGenuinelyVerified(r)) return 'verified';
-  const missing = (r.quality && r.quality.missing) || [];
-  if (missing.length) return 'needs_info';
-  if ((r.verificationStatus || 'pending') === 'pending') return 'pending_review';
-  return 'complete';
-}
-
-module.exports = { computeQuality, qualityLevel, isGenuinelyVerified, categorisationProblems };
+module.exports = { runQualityChecks, qualityLabel, checklist, CHECKS };

@@ -1,14 +1,18 @@
-const Notification = require('../models/Notification');
+'use strict';
+const { Notification } = require('../models');
+const { publish } = require('./events');
 
-/** Creates an in-app notification. Never throws: a failed notification must not fail the action that caused it. */
-async function notify({ user, type, title, message = '', resource = null }) {
-  try {
-    if (!user) return null;
-    return await Notification.create({ user, type, title: String(title).slice(0, 160), message: String(message).slice(0, 1200), resource });
-  } catch (err) {
-    console.error('notification failed:', err.message);
-    return null;
-  }
+/** Creates a notification and pushes it to any live session of that user. */
+async function notify(userId, { type, title, body = '', material = null, link = '' }) {
+  if (!userId) return null;
+  const doc = await Notification.create({ user: userId, type, title, body, material, link });
+  publish(String(userId), { kind: 'notification', id: String(doc._id), type, title, body, link });
+  return doc;
 }
 
-module.exports = { notify };
+/** Tells every senior that the queue changed, without naming the uploader. */
+async function notifySeniorQueue(seniorIds = [], { title, body = '', link = '/senior/queue' }) {
+  await Promise.all(seniorIds.map((id) => notify(id, { type: 'senior_queue', title, body, link })));
+}
+
+module.exports = { notify, notifySeniorQueue };

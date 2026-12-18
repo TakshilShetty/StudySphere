@@ -1,59 +1,57 @@
-const fs = require('fs');
-const crypto = require('crypto');
-const { similarity } = require('./normalize');
-
-const SIMILAR_THRESHOLD = 0.75;
-
-/** SHA-256 of a file on disk (streamed, so large PDFs don't sit in memory). */
-function sha256File(filePath) {
-  return new Promise((resolve, reject) => {
-    const hash = crypto.createHash('sha256');
-    fs.createReadStream(filePath)
-      .on('error', reject)
-      .on('data', (chunk) => hash.update(chunk))
-      .on('end', () => resolve(hash.digest('hex')));
-  });
-}
-
-/** An identical file (same bytes) that is already in the library. */
-async function findExactDuplicate(hash) {
-  const Resource = require('../models/Resource');
-  return Resource.findOne({ 'file.hash': hash, status: { $ne: 'removed' } })
-    .populate('uploader', 'name reputation')
-    .populate('subject', 'name code');
-}
+'use strict';
+const { Material } = require('../models');
+const { toKey } = require('./normalize');
 
 /**
- * Resources in the same subject / unit / category whose titles look almost the same.
- * Returns the closest few so the uploader can be warned before publishing a likely duplicate.
+ * Duplicate detection (brief §9).
+ *  - exact: the same file bytes already exist (SHA-256 match)
+ *  - similar: same subject + unit + category with a near-identical title
+ *
+ * An exact duplicate in the same unit is refused; everything else is returned as
+ * a warning so the uploader can decide.
  */
-async function findSimilarResources({ subjectId, unitId = null, category, title, excludeId = null }) {
-  const Resource = require('../models/Resource');
-  const filter = {
-    subject: subjectId,
-    category,
-    unit: unitId || null,
-    status: { $in: ['approved', 'pending'] },
-  };
-  if (excludeId) filter._id = { $ne: excludeId };
+async function findDuplicates({ hash, subjectId, unitId, category, title, excludeId = null }) {
+  const result = { exact: null, sameUnit: null, similar: [] };
+  const notSelf = excludeId ? { _id: { $ne: excludeId } } : {};
 
-  const candidates = await Resource.find(filter).select('title category unitNumber unitName avgRating reviewCount uploader').limit(200).populate('uploader', 'name').lean();
+  if (hash) {
+    const matches = await Material.find({ 'file.hash': hash, moderationStatus: { $ne: 'removed' }, ...notSelf })
+      .select('title subjectName unitNumber category subject unit')
+      .limit(5);
+    if (matches.length) {
+      result.exact = matches[0];
+      result.sameUnit = matches.find(
+        (m) => String(m.subject) === String(subjectId) && String(m.unit) === String(unitId)
+      ) || null;
+    }
+  }
 
-  return candidates
-    .map((c) => ({ ...c, similarity: similarity(title, c.title) }))
-    .filter((c) => c.similarity >= SIMILAR_THRESHOLD)
-    .sort((a, b) => b.similarity - a.similarity)
-    .slice(0, 5)
-    .map((c) => ({
-      id: String(c._id),
-      title: c.title,
-      category: c.category,
-      unitNumber: c.unitNumber ?? null,
-      avgRating: c.avgRating,
-      reviewCount: c.reviewCount,
-      uploader: c.uploader ? c.uploader.name : null,
-      similarity: Math.round(c.similarity * 100) / 100,
-    }));
+  if (title && subjectId && unitId) {
+    const key = toKey(title);
+    const candidates = await Material.find({
+      subject: subjectId, unit: unitId, category, moderationStatus: { $ne: 'removed' }, ...notSelf,
+    }).select('title createdAt').limit(25);
+    result.similar = candidates
+      .filter((c) => {
+        const other = toKey(c.title);
+        return other === key || other.includes(key) || key.includes(other);
+      })
+      .slice(0, 5);
+  }
+
+  return result;
 }
 
-module.exports = { sha256File, findExactDuplicate, findSimilarResources, SIMILAR_THRESHOLD };
+/** Human-readable warnings for the upload preview step. */
+function duplicateWarnings(found) {
+  const warnings = [];
+  if (found.sameUnit) {
+    warnings.push(`This exact file is already uploaded to this unit as "${found.sameUnit.title}".`);
+  } else if (found.exact) {
+    warnings.push(`This exact file already exists under ${found.exact.subjectName} Unit ${found.exact.unitNumber}.`);
+  }
+  for (const s of found.similar) warnings.push(`A material with a very similar title already exists here: "${s.title}".`);
+  return warnings;
+}
+
+module.exports = { findDuplicates, duplicateWarnings };

@@ -1,3 +1,4 @@
+'use strict';
 require('dotenv').config({ quiet: true });
 const fs = require('fs');
 const path = require('path');
@@ -12,17 +13,20 @@ const { getJwtSecret, UPLOAD } = require('./config/constants');
 const { sanitizeInput } = require('./middleware/validate');
 const { apiLimiter } = require('./middleware/rateLimit');
 const { notFound, errorHandler } = require('./middleware/errorHandler');
-const { upgradeOutdatedResources } = require('./utils/migrate');
 
 const isProd = process.env.NODE_ENV === 'production';
 const corsOrigins = (process.env.CORS_ORIGIN || '').split(',').map((s) => s.trim()).filter(Boolean);
 
 const app = express();
 app.disable('x-powered-by');
-if (process.env.TRUST_PROXY) app.set('trust proxy', /^\d+$/.test(process.env.TRUST_PROXY) ? Number(process.env.TRUST_PROXY) : process.env.TRUST_PROXY);
+if (process.env.TRUST_PROXY) {
+  app.set('trust proxy', /^\d+$/.test(process.env.TRUST_PROXY) ? Number(process.env.TRUST_PROXY) : process.env.TRUST_PROXY);
+}
 
-// ── Security headers ─────────────────────────────────────────────────────────
-// The frontend uses external scripts only (no inline JS), and shows PDFs in same-origin iframes.
+/* ── Security headers ──────────────────────────────────────────────────────
+ * The built client ships hashed asset files and no inline script, so script-src
+ * stays 'self'. PDFs are previewed from same-origin blob URLs.
+ * ─────────────────────────────────────────────────────────────────────────── */
 app.use(
   helmet({
     contentSecurityPolicy: {
@@ -30,23 +34,33 @@ app.use(
       directives: {
         'default-src': ["'self'"],
         'script-src': ["'self'"],
-        'style-src': ["'self'", "'unsafe-inline'", 'https://fonts.googleapis.com'],
-        'font-src': ["'self'", 'https://fonts.gstatic.com', 'data:'],
+        'worker-src': ["'self'", 'blob:'],              // PDF.js renders in a worker
+        'style-src': ["'self'", "'unsafe-inline'"],      // Tailwind injects a style element
+        'font-src': ["'self'", 'data:'],
         'img-src': ["'self'", 'data:', 'blob:'],
         'frame-src': ["'self'", 'blob:'],
-        'object-src': ["'self'", 'blob:'],
+        'object-src': ["'none'"],
         'connect-src': ["'self'", ...corsOrigins],
-        'frame-ancestors': ["'self'", ...corsOrigins],
+        'frame-ancestors': ["'self'"],
+        'base-uri': ["'self'"],
+        'form-action': ["'self'"],
         'upgrade-insecure-requests': isProd ? [] : null,
       },
     },
-    frameguard: corsOrigins.length ? false : { action: 'sameorigin' },
     crossOriginResourcePolicy: { policy: corsOrigins.length ? 'cross-origin' : 'same-origin' },
+    referrerPolicy: { policy: 'strict-origin-when-cross-origin' },
   })
 );
 
+// CORS is applied to the API only, and only for origins named in .env.
 if (corsOrigins.length) {
-  app.use('/api', cors({ origin: corsOrigins, methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE'], allowedHeaders: ['Content-Type', 'Authorization'], maxAge: 600 }));
+  app.use('/api', cors({
+    origin: corsOrigins,
+    credentials: false, // the client sends a bearer token, not cookies
+    methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE'],
+    allowedHeaders: ['Content-Type', 'Authorization'],
+    maxAge: 600,
+  }));
 }
 
 app.use(compression());
@@ -55,51 +69,54 @@ app.use(express.json({ limit: '100kb' }));
 app.use(express.urlencoded({ extended: false, limit: '100kb' }));
 app.use(sanitizeInput);
 
-// ── API ──────────────────────────────────────────────────────────────────────
-app.get('/api/health', (req, res) => res.json({ success: true, status: 'ok', time: new Date().toISOString() }));
+/* ── API ──────────────────────────────────────────────────────────────────── */
+app.get('/api/health', (req, res) => res.json({
+  success: true, status: 'ok', version: '2.0.0', time: new Date().toISOString(),
+}));
 
 app.use('/api', apiLimiter);
 app.use('/api/auth', require('./routes/authRoutes'));
-app.use('/api/subjects', require('./routes/subjectRoutes'));
-app.use('/api/resources', require('./routes/resourceRoutes'));
+app.use('/api/academics', require('./routes/academicsRoutes'));
+app.use('/api/materials', require('./routes/materialRoutes'));
 app.use('/api/search', require('./routes/searchRoutes'));
-app.use('/api/reviews', require('./routes/reviewRoutes'));
-app.use('/api/bookmarks', require('./routes/bookmarkRoutes'));
-app.use('/api/reports', require('./routes/reportRoutes'));
 app.use('/api/dashboard', require('./routes/dashboardRoutes'));
-app.use('/api/coverage', require('./routes/coverageRoutes'));
-app.use('/api/admin', require('./routes/adminRoutes'));
 app.use('/api/senior', require('./routes/seniorRoutes'));
-app.use('/api/notifications', require('./routes/notificationRoutes'));
-app.use('/api', notFound); // unknown /api/... paths return JSON 404
+app.use('/api/admin', require('./routes/adminRoutes'));
+app.use('/api/events', require('./routes/eventRoutes'));
+app.use('/api', require('./routes/engagementRoutes'));
+app.use('/api', notFound); // unknown /api paths answer with JSON, not HTML
 
-// ── Frontend ─────────────────────────────────────────────────────────────────
-// Served from ./frontend (or ./public if you prefer that layout).
-// NOTE: uploaded files are deliberately NOT served statically. They are only reachable through
-// /api/resources/:id/preview and /download, which enforce visibility rules.
-const PUBLIC_DIR = [path.join(__dirname, 'public'), path.join(__dirname, 'frontend')].find((d) => fs.existsSync(path.join(d, 'index.html')));
-if (PUBLIC_DIR) {
-  app.use(express.static(PUBLIC_DIR, { extensions: ['html'], maxAge: isProd ? '1h' : 0, index: 'index.html' }));
-  // Friendly URL for the Senior Verifier portal: /senior/login -> the app's senior login screen.
-  app.get(['/senior', '/senior/login'], (req, res) => res.redirect(302, req.path === '/senior' ? '/#/senior' : '/#/senior/login'));
+/* ── Built client ─────────────────────────────────────────────────────────
+ * Uploaded files are deliberately NOT served statically. They are reachable
+ * only through /api/materials/:id/preview and /download, which check
+ * visibility, ownership and moderation first.
+ * ───────────────────────────────────────────────────────────────────────── */
+const CLIENT_DIR = path.join(__dirname, 'client', 'dist');
+if (fs.existsSync(path.join(CLIENT_DIR, 'index.html'))) {
+  app.use(express.static(CLIENT_DIR, { maxAge: isProd ? '1h' : 0, index: false }));
+  // Single-page app: any non-API path returns index.html so client routing works.
+  app.get(/^\/(?!api).*/, (req, res) => res.sendFile(path.join(CLIENT_DIR, 'index.html')));
 }
 
 app.use(notFound);
 app.use(errorHandler);
 
-// ── Start ────────────────────────────────────────────────────────────────────
+/* ── Start ────────────────────────────────────────────────────────────────── */
 async function start() {
-  getJwtSecret(); // fail fast if the secret is missing/weak
+  getJwtSecret(); // fail fast rather than booting with a weak secret
   await connectDB();
-  // Bring notes created by older versions up to date (verification status, search index...).
-  await upgradeOutdatedResources().catch((err) => console.error('Schema upgrade failed:', err.message));
 
   const port = Number(process.env.PORT) || 5000;
   const server = app.listen(port, () => {
-    console.log(`StudySphere running on http://localhost:${port}`);
-    console.log(`Uploads folder: ${UPLOAD.DIR}`);
-    if (!PUBLIC_DIR) console.log('No frontend folder found: running as API only.');
-    else console.log(`Senior Verifier portal: http://localhost:${port}/senior/login`);
+    console.log(`\nStudySphere V2 API  →  http://localhost:${port}`);
+    console.log(`Uploads folder      →  ${UPLOAD.DIR}`);
+    if (fs.existsSync(path.join(CLIENT_DIR, 'index.html'))) {
+      console.log(`Web app             →  http://localhost:${port}`);
+      console.log(`Senior portal       →  http://localhost:${port}/senior/login`);
+    } else {
+      console.log('Web app             →  not built yet. Run: npm run client:dev (http://localhost:5173)');
+    }
+    console.log('');
   });
 
   const shutdown = (signal) => {
@@ -118,7 +135,7 @@ process.on('unhandledRejection', (reason) => console.error('Unhandled rejection:
 
 if (require.main === module) {
   start().catch((err) => {
-    console.error(`\nCould not start StudySphere: ${err.message}\n`);
+    console.error(`\nCould not start StudySphere V2:\n  ${err.message}\n`);
     process.exit(1);
   });
 }

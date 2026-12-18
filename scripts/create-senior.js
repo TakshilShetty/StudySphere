@@ -1,71 +1,61 @@
-// Creates (or re-activates) a Senior Verifier account from the command line.
-// This is the administrator-controlled path for the very first senior; after that,
-// admins can also manage seniors from the Admin dashboard → Seniors.
-//
-//   npm run create:senior -- --name "Dr. Asha Rao" --email asha.rao@college.edu.in --department "CSE" --designation "Assistant Professor"
-//
-// The password is read from SENIOR_PASSWORD, or asked for interactively (never passed as an argument,
-// so it doesn't end up in shell history).
-
-require('dotenv').config({ quiet: true });
-const readline = require('readline');
-const mongoose = require('mongoose');
-const connectDB = require('../config/db');
-const User = require('../models/User');
+'use strict';
+/**
+ * npm run create:senior
+ *
+ * Provisions a Senior Verifier. This is the ONLY way a senior account comes
+ * into existence besides an administrator using the admin panel: public
+ * registration can never produce one (brief §10).
+ *
+ * Usage:
+ *   npm run create:senior
+ *   npm run create:senior -- --name "Dr A Sharma" --email a.sharma@rvce.edu.in
+ */
+const { run, ask } = require('./_bootstrap');
+const { User, AuditLog } = require('../models');
+const { assertStrongPassword } = require('../middleware/validate');
 const { SENIOR_EMAIL_DOMAINS } = require('../config/constants');
 
-function arg(name) {
-  const i = process.argv.indexOf(`--${name}`);
-  return i > -1 ? process.argv[i + 1] : undefined;
+function arg(flag) {
+  const i = process.argv.indexOf(`--${flag}`);
+  return i > -1 ? (process.argv[i + 1] || '').trim() : '';
 }
 
-function askHidden(question) {
-  return new Promise((resolve) => {
-    const rl = readline.createInterface({ input: process.stdin, output: process.stdout, terminal: true });
-    rl.stdoutMuted = true;
-    rl._writeToOutput = (s) => rl.output.write(rl.stdoutMuted && !s.startsWith(question) ? '*' : s);
-    rl.question(question, (answer) => {
-      rl.close();
-      process.stdout.write('\n');
-      resolve(answer);
-    });
+run('Senior Verifier provisioning', async () => {
+  const admin = await User.findOne({ role: 'admin' });
+  if (!admin) {
+    throw new Error('No administrator exists yet. Run `npm run seed:admin` first — seniors are provisioned by an administrator.');
+  }
+
+  const name = arg('name') || (await ask('  Full name:'));
+  const email = (arg('email') || (await ask('  Email:'))).toLowerCase();
+  const department = arg('department') || (await ask('  Department (optional):'));
+  const designation = arg('designation') || (await ask('  Designation (optional):'));
+
+  if (!name || name.length < 2) throw new Error('A name is required.');
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email)) throw new Error(`"${email}" is not a valid email address.`);
+  if (SENIOR_EMAIL_DOMAINS.length) {
+    const domain = email.split('@')[1];
+    if (!SENIOR_EMAIL_DOMAINS.includes(domain)) {
+      throw new Error(`SENIOR_EMAIL_DOMAINS allows only: ${SENIOR_EMAIL_DOMAINS.join(', ')}`);
+    }
+  }
+  if (await User.exists({ email })) throw new Error(`An account already exists for ${email}.`);
+
+  let password = arg('password') || process.env.SENIOR_PASSWORD || '';
+  if (!password) password = await ask('  Password (at least 10 characters):', { secret: true });
+  if (!password) throw new Error('No password supplied. Run this in a terminal where you can type one, or pass --password.');
+  assertStrongPassword(password);
+
+  const senior = await User.create({
+    name, email, passwordHash: await User.hashPassword(password),
+    role: 'senior', department, designation, createdBy: admin._id,
   });
-}
+  await AuditLog.create({
+    actor: admin._id, actorEmail: admin.email, action: 'senior.create',
+    targetType: 'User', targetId: String(senior._id), detail: { email, via: 'create:senior' },
+  });
 
-async function main() {
-  const email = String(arg('email') || '').trim().toLowerCase();
-  const name = String(arg('name') || '').trim();
-  if (!email || !name) throw new Error('Usage: npm run create:senior -- --name "Full Name" --email official@college.edu [--department X] [--designation Y]');
-  if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email)) throw new Error('That is not a valid email address');
-  if (SENIOR_EMAIL_DOMAINS.length && !SENIOR_EMAIL_DOMAINS.includes(email.split('@')[1])) {
-    throw new Error(`Senior emails must be on: ${SENIOR_EMAIL_DOMAINS.join(', ')} (SENIOR_EMAIL_DOMAINS)`);
-  }
-  const password = process.env.SENIOR_PASSWORD || (await askHidden('Password for the senior account: '));
-  if (!/^(?=.*[A-Za-z])(?=.*\d).{8,72}$/.test(password)) throw new Error('Password must be 8-72 characters with at least one letter and one number');
-
-  await connectDB();
-  const existing = await User.findOne({ email });
-  if (existing && existing.role !== 'senior') {
-    throw new Error(`${email} is already a ${existing.role} account. Seniors need a separate official account`);
-  }
-  const fields = { name, role: 'senior', isActive: true, passwordHash: await User.hashPassword(password), passwordChangedAt: existing ? new Date() : undefined };
-  if (arg('department')) fields.department = arg('department');
-  if (arg('designation')) fields.designation = arg('designation');
-
-  if (existing) {
-    Object.assign(existing, fields);
-    await existing.save();
-    console.log(`Senior account updated: ${email}`);
-  } else {
-    await User.create({ email, ...fields });
-    console.log(`Senior account created: ${email}`);
-  }
-  console.log('They can sign in at /senior/login');
-}
-
-main()
-  .catch((err) => {
-    console.error(`\n${err.message}\n`);
-    process.exitCode = 1;
-  })
-  .finally(() => mongoose.connection.close());
+  console.log(`\n  Senior Verifier created: ${name} <${email}>`);
+  console.log('  Sign in at /senior/login (the separate senior portal).');
+  console.log('  Ask them to change this password from Settings on first sign-in.');
+});

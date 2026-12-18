@@ -1,25 +1,45 @@
-const rateLimit = require('express-rate-limit');
+'use strict';
+const { rateLimit } = require('express-rate-limit');
 
-const make = (windowMs, limit, message) =>
-  rateLimit({
-    windowMs,
-    limit,
-    standardHeaders: 'draft-7',
-    legacyHeaders: false,
-    message: { success: false, message, errorCode: 'RATE_LIMITED' },
-  });
+const isTest = process.env.NODE_ENV === 'test';
+const common = { standardHeaders: 'draft-7', legacyHeaders: false, skip: () => isTest };
 
-module.exports = {
-  // Whole API: generous, just stops runaway scripts.
-  apiLimiter: make(15 * 60 * 1000, 600, 'Too many requests. Please slow down and try again shortly'),
-  // Login / register: slows password guessing.
-  authLimiter: make(15 * 60 * 1000, 30, 'Too many login attempts. Please try again in a few minutes'),
-  // Senior portal login: stricter, these accounts can change what students trust.
-  seniorLoginLimiter: make(15 * 60 * 1000, 10, 'Too many senior login attempts. Please wait 15 minutes and try again'),
-  // Verification decisions.
-  verifyLimiter: make(15 * 60 * 1000, 300, 'Too many review actions. Please slow down'),
-  // Uploads are the expensive operation.
-  uploadLimiter: make(60 * 60 * 1000, 30, 'Upload limit reached. Please try again later'),
-  // Reviews / reports / bookmarks: stops spam.
-  writeLimiter: make(15 * 60 * 1000, 120, 'You are doing that too often. Please wait a moment'),
-};
+/** Broad ceiling for the whole API. */
+const apiLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  limit: 600,
+  message: { success: false, message: 'Too many requests. Please slow down and try again shortly.' },
+  ...common,
+});
+
+/** Tight limit on credential endpoints, counted per IP. */
+const authLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  limit: 10,
+  skipSuccessfulRequests: true,
+  message: { success: false, message: 'Too many sign-in attempts. Please wait 15 minutes and try again.' },
+  ...common,
+});
+
+const uploadLimiter = rateLimit({
+  windowMs: 60 * 60 * 1000,
+  limit: 30,
+  message: { success: false, message: 'Upload limit reached for this hour. Please try again later.' },
+  ...common,
+});
+
+const searchLimiter = rateLimit({
+  windowMs: 60 * 1000,
+  limit: 120,
+  message: { success: false, message: 'Too many searches. Please wait a moment.' },
+  ...common,
+});
+
+const writeLimiter = rateLimit({
+  windowMs: 10 * 60 * 1000,
+  limit: 100,
+  message: { success: false, message: 'Too many changes in a short time. Please wait a few minutes.' },
+  ...common,
+});
+
+module.exports = { apiLimiter, authLimiter, uploadLimiter, searchLimiter, writeLimiter };

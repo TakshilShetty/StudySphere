@@ -1,145 +1,85 @@
-// Small schema-based validator. Every route declares exactly which fields it accepts:
-//   - unknown fields are dropped (no mass-assignment)
-//   - values are type-checked and coerced (so {"$gt": ""} can never reach a query)
-//   - errors come back as { field: message } for the frontend to show next to inputs
-
-const fs = require('fs');
+'use strict';
+const mongoose = require('mongoose');
 const { AppError } = require('./errorHandler');
 
-const OBJECT_ID = /^[a-f\d]{24}$/i;
-const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
-
-/** Removes Mongo operator keys ("$where") and dotted keys from user input, in place. */
-function stripOperators(obj, depth = 0) {
-  if (!obj || typeof obj !== 'object' || depth > 6) return obj;
-  for (const key of Object.keys(obj)) {
-    if (key.startsWith('$') || key.includes('.')) {
-      delete obj[key];
-      continue;
-    }
-    stripOperators(obj[key], depth + 1);
+/**
+ * Strips the MongoDB operator syntax out of user input, so a body like
+ * { "email": { "$gt": "" } } can never become a query operator (NoSQL injection).
+ * Keys starting with $ are dropped; dots in keys are replaced.
+ */
+function scrub(value, depth = 0) {
+  if (depth > 8 || value === null || typeof value !== 'object') return value;
+  if (Array.isArray(value)) return value.map((v) => scrub(v, depth + 1));
+  const out = {};
+  for (const [key, val] of Object.entries(value)) {
+    if (key.startsWith('$')) continue;
+    out[key.replace(/\./g, '_')] = scrub(val, depth + 1);
   }
-  return obj;
+  return out;
 }
 
 function sanitizeInput(req, res, next) {
-  stripOperators(req.body);
-  stripOperators(req.query);
-  stripOperators(req.params);
+  if (req.body && typeof req.body === 'object') req.body = scrub(req.body);
+  if (req.params && typeof req.params === 'object') Object.assign(req.params, scrub(req.params));
+  // req.query is a getter on Express 5-style setups; mutate in place instead of reassigning.
+  if (req.query && typeof req.query === 'object') {
+    const cleaned = scrub(req.query);
+    for (const k of Object.keys(req.query)) delete req.query[k];
+    Object.assign(req.query, cleaned);
+  }
   next();
 }
 
-const isEmpty = (v) => v === undefined || v === null || (typeof v === 'string' && v.trim() === '');
+/** Removes characters that would let stored text break out as markup. */
+function stripTags(value = '') {
+  return String(value).replace(/<[^>]*>/g, '').replace(/[\u0000-\u001f\u007f]/g, '').trim();
+}
 
-function checkField(name, rule, raw) {
-  const label = rule.label || name;
-  if (isEmpty(raw)) {
-    if (rule.required) return { error: rule.message || `${label} is required` };
-    return { value: rule.default };
+/** Throws unless `value` is a valid ObjectId. Returns the value for chaining. */
+function requireObjectId(value, field = 'id') {
+  if (!mongoose.Types.ObjectId.isValid(String(value || ''))) {
+    throw new AppError(`That ${field} is not valid`, 400, { errors: { [field]: 'Invalid identifier' } });
   }
+  return String(value);
+}
 
-  let value = raw;
-  switch (rule.type || 'string') {
-    case 'string':
-    case 'email':
-    case 'password': {
-      if (typeof value !== 'string') return { error: `${label} must be text` };
-      if (rule.type !== 'password') value = value.trim();
-      if (rule.type === 'email') {
-        value = value.toLowerCase();
-        if (value.length > 254 || !EMAIL.test(value)) return { error: 'Please enter a valid email address' };
-      }
-      if (rule.lowercase) value = value.toLowerCase();
-      if (rule.min !== undefined && value.length < rule.min) return { error: `${label} must be at least ${rule.min} characters` };
-      if (rule.max !== undefined && value.length > rule.max) return { error: `${label} must be at most ${rule.max} characters` };
-      if (rule.enum && !rule.enum.includes(value)) return { error: `${label} must be one of: ${rule.enum.join(', ')}` };
-      if (rule.pattern && !rule.pattern.test(value)) return { error: rule.patternMessage || `${label} is not in a valid format` };
-      return { value };
-    }
-    case 'int':
-    case 'number': {
-      if (typeof value === 'string' && value.trim() !== '') value = Number(value);
-      if (typeof value !== 'number' || !Number.isFinite(value)) return { error: `${label} must be a number` };
-      if (rule.type === 'int' && !Number.isInteger(value)) return { error: `${label} must be a whole number` };
-      if (rule.min !== undefined && value < rule.min) return { error: `${label} must be at least ${rule.min}` };
-      if (rule.max !== undefined && value > rule.max) return { error: `${label} must be at most ${rule.max}` };
-      return { value };
-    }
-    case 'boolean': {
-      if (typeof value === 'boolean') return { value };
-      const s = String(value).toLowerCase();
-      if (['true', '1', 'yes', 'on'].includes(s)) return { value: true };
-      if (['false', '0', 'no', 'off'].includes(s)) return { value: false };
-      return { error: `${label} must be true or false` };
-    }
-    case 'objectId': {
-      if (typeof value !== 'string' || !OBJECT_ID.test(value)) return { error: `${label} is not a valid id` };
-      return { value };
-    }
-    case 'array': {
-      if (typeof value === 'string' && rule.csv) value = value.split(',');
-      if (!Array.isArray(value)) return { error: `${label} must be a list` };
-      if (rule.maxItems !== undefined && value.length > rule.maxItems) return { error: `${label} can have at most ${rule.maxItems} items` };
-      const items = [];
-      for (const item of value) {
-        if (typeof item !== 'string') return { error: `${label} must only contain text` };
-        const t = item.trim();
-        if (!t) continue;
-        if (rule.itemMax !== undefined && t.length > rule.itemMax) return { error: `Each item in ${label} must be at most ${rule.itemMax} characters` };
-        items.push(t);
-      }
-      return { value: items };
-    }
-    default:
-      return { value };
+/** Picks only the named keys. The defence against mass assignment. */
+function pick(source = {}, keys = []) {
+  const out = {};
+  for (const key of keys) if (source[key] !== undefined) out[key] = source[key];
+  return out;
+}
+
+/** Throws when any key outside `allowed` is present, so unknown fields fail loudly. */
+function rejectUnknown(source = {}, allowed = [], label = 'request') {
+  const extra = Object.keys(source).filter((k) => !allowed.includes(k));
+  if (extra.length) {
+    throw new AppError(`Unexpected ${label} field: ${extra[0]}`, 400, { errors: { [extra[0]]: 'Not allowed' } });
   }
 }
 
-/**
- * validate({ body: {...}, query: {...}, params: {...} })
- * Rule options: type (string|email|password|int|number|boolean|objectId|array), required, min, max,
- * enum, pattern, patternMessage, default, label, lowercase, csv/maxItems/itemMax (arrays).
- */
-function validate(schema) {
-  return (req, res, next) => {
-    const errors = {};
-
-    for (const part of ['params', 'query', 'body']) {
-      const rules = schema[part];
-      if (!rules) continue;
-      const source = stripOperators(req[part] && typeof req[part] === 'object' ? req[part] : {});
-      const cleaned = {};
-      for (const [field, rule] of Object.entries(rules)) {
-        const { value, error } = checkField(field, rule, source[field]);
-        if (error) errors[field] = error;
-        else if (value !== undefined) cleaned[field] = value;
-      }
-      req[part] = cleaned;
-    }
-
-    if (Object.keys(errors).length) {
-      if (req.file && req.file.path) fs.unlink(req.file.path, () => {}); // don't keep the upload of a rejected form
-      return next(new AppError('Validation failed', 400, { errors }));
-    }
-    next();
-  };
+/** Parses page/limit query parameters within safe bounds. */
+function parsePaging(query = {}, { defaultLimit = 12, maxLimit = 50 } = {}) {
+  const page = Math.max(1, parseInt(query.page, 10) || 1);
+  const requested = parseInt(query.limit, 10);
+  const limit = Math.min(maxLimit, Math.max(1, Number.isFinite(requested) ? requested : defaultLimit));
+  return { page, limit, skip: (page - 1) * limit };
 }
 
-const idParam = (name = 'id') => ({ [name]: { type: 'objectId', required: true, label: 'id' } });
-const pageQuery = {
-  page: { type: 'int', min: 1, default: 1 },
-  limit: { type: 'int', min: 1, max: 50, default: 12 },
-};
+/** Rejects a password that is too short, too simple or an obvious choice. */
+const COMMON_PASSWORDS = new Set([
+  'password', 'password1', 'password123', '12345678', '123456789', 'qwerty123',
+  'admin123', 'letmein', 'welcome1', 'iloveyou', 'studysphere',
+]);
+function assertStrongPassword(password, field = 'password') {
+  const value = String(password || '');
+  const fail = (msg) => { throw new AppError(msg, 400, { errors: { [field]: msg } }); };
+  if (value.length < 10) fail('Password must be at least 10 characters long');
+  if (value.length > 128) fail('Password must be shorter than 128 characters');
+  if (COMMON_PASSWORDS.has(value.toLowerCase())) fail('That password is too common. Please choose another.');
+  const classes = [/[a-z]/, /[A-Z]/, /\d/, /[^A-Za-z0-9]/].filter((re) => re.test(value)).length;
+  if (classes < 3) fail('Use a mix of upper case, lower case, numbers and symbols (at least three of the four)');
+  return value;
+}
 
-// bcrypt only reads the first 72 bytes, so longer passwords are rejected rather than silently truncated.
-const strongPassword = {
-  type: 'password',
-  required: true,
-  min: 8,
-  max: 72,
-  label: 'Password',
-  pattern: /^(?=.*[A-Za-z])(?=.*\d).+$/,
-  patternMessage: 'Password must contain at least one letter and one number',
-};
-
-module.exports = { validate, sanitizeInput, idParam, pageQuery, strongPassword, OBJECT_ID };
+module.exports = { sanitizeInput, stripTags, requireObjectId, pick, rejectUnknown, parsePaging, assertStrongPassword };

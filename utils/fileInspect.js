@@ -1,89 +1,125 @@
-// Inspects an uploaded file's actual bytes. The browser's MIME type and the file extension are
-// only hints: a renamed .exe, a truncated PDF or a macro-enabled Office file is rejected here.
-
+'use strict';
 const fs = require('fs');
-const { FILE_TYPES } = require('../config/constants');
-const { AppError } = require('../middleware/errorHandler');
+const crypto = require('crypto');
 
-const bad = (message, errorCode = 'INVALID_FILE') => new AppError(message, 400, { errorCode, errors: { file: message } });
+/**
+ * Confirms a file really is what its name claims, by reading its bytes.
+ * An attacker renaming "payload.exe" to "notes.pdf" is rejected here, because
+ * the extension is never trusted.
+ */
 
-// ── PDF ──────────────────────────────────────────────────────────────────────
-function inspectPdf(buf) {
-  if (buf.length < 64) throw bad('This PDF is empty.', 'EMPTY_FILE');
-  const text = buf.toString('latin1');
-  const tail = text.slice(-2048);
-  if (!tail.includes('%%EOF')) throw bad('This PDF looks incomplete or corrupted (it has no end marker). Try exporting it again.', 'CORRUPTED_FILE');
-  if (/\/Encrypt\s*\d+\s+\d+\s+R|\/Encrypt\s*<</.test(text)) {
-    throw bad('Password-protected PDFs can’t be shared, because other students wouldn’t be able to open them. Remove the password and upload again.', 'ENCRYPTED_FILE');
-  }
-  if (/\/(?:JavaScript|JS|Launch)\s*[(<[/\s]/.test(text)) {
-    throw bad('PDFs that contain scripts or launch actions aren’t allowed for security reasons.', 'UNSAFE_FILE');
-  }
+const SIGNATURES = {
+  pdf: Buffer.from('%PDF-'),
+  zip: Buffer.from([0x50, 0x4b, 0x03, 0x04]), // docx and pptx are ZIP containers
+};
 
-  // Count page objects; PDFs that keep pages inside compressed object streams can't be counted cheaply.
-  const pageObjects = (text.match(/\/Type\s*\/Page(?![a-zA-Z])/g) || []).length;
-  let pageCount = pageObjects || null;
-  if (!pageCount) {
-    const counts = [...text.matchAll(/\/Type\s*\/Pages[^>]*?\/Count\s+(\d+)|\/Count\s+(\d+)[^>]*?\/Type\s*\/Pages/g)].map((m) => +(m[1] || m[2]));
-    if (counts.length) pageCount = Math.max(...counts);
+/** Reads the first `length` bytes without loading the whole file. */
+async function readHead(filePath, length = 8) {
+  const handle = await fs.promises.open(filePath, 'r');
+  try {
+    const buffer = Buffer.alloc(length);
+    const { bytesRead } = await handle.read(buffer, 0, length, 0);
+    return buffer.subarray(0, bytesRead);
+  } finally {
+    await handle.close();
   }
-  const usesObjectStreams = /\/ObjStm/.test(text);
-  if (pageCount === 0 || (pageCount === null && !usesObjectStreams)) {
-    throw bad('This PDF has no pages.', 'EMPTY_FILE');
-  }
-  return { kind: 'pdf', pageCount };
 }
 
-// ── DOCX / PPTX (zip containers) ─────────────────────────────────────────────
-function zipEntryNames(buf) {
-  // Find the End Of Central Directory record (signature PK\x05\x06) near the end of the file.
-  const min = Math.max(0, buf.length - 65557);
-  let eocd = -1;
-  for (let i = buf.length - 22; i >= min; i--) {
-    if (buf.readUInt32LE(i) === 0x06054b50) {
-      eocd = i;
-      break;
+/** Streams the file to compute its SHA-256, used for exact-duplicate detection. */
+function hashFile(filePath) {
+  return new Promise((resolve, reject) => {
+    const hash = crypto.createHash('sha256');
+    const stream = fs.createReadStream(filePath);
+    stream.on('data', (chunk) => hash.update(chunk));
+    stream.on('error', reject);
+    stream.on('end', () => resolve(hash.digest('hex')));
+  });
+}
+
+/** Looks inside a ZIP container for the member that identifies Word vs PowerPoint. */
+async function zipKind(filePath) {
+  const size = (await fs.promises.stat(filePath)).size;
+  const window = Math.min(size, 64 * 1024);
+  const handle = await fs.promises.open(filePath, 'r');
+  try {
+    const buffer = Buffer.alloc(window);
+    await handle.read(buffer, 0, window, 0);
+    const text = buffer.toString('latin1');
+    if (text.includes('word/document.xml') || text.includes('word/')) return 'docx';
+    if (text.includes('ppt/presentation.xml') || text.includes('ppt/')) return 'pptx';
+    if (text.includes('xl/workbook.xml')) return 'xlsx'; // recognised so it can be refused clearly
+    return null;
+  } finally {
+    await handle.close();
+  }
+}
+
+/** Counts PDF pages from the page objects. Returns null when it cannot be read. */
+async function pdfPageCount(filePath) {
+  try {
+    const size = (await fs.promises.stat(filePath)).size;
+    const window = Math.min(size, 4 * 1024 * 1024);
+    const handle = await fs.promises.open(filePath, 'r');
+    let text;
+    try {
+      const buffer = Buffer.alloc(window);
+      await handle.read(buffer, 0, window, 0);
+      text = buffer.toString('latin1');
+    } finally {
+      await handle.close();
     }
+    const countMatch = text.match(/\/Type\s*\/Pages[\s\S]{0,200}?\/Count\s+(\d+)/);
+    if (countMatch) return Number(countMatch[1]);
+    const pages = text.match(/\/Type\s*\/Page[^s]/g);
+    return pages ? pages.length : null;
+  } catch {
+    return null;
   }
-  if (eocd < 0) throw bad('This file is damaged or incomplete.', 'CORRUPTED_FILE');
-  const entries = buf.readUInt16LE(eocd + 10);
-  let p = buf.readUInt32LE(eocd + 16);
-  const names = [];
-  for (let n = 0; n < entries && n < 5000; n++) {
-    if (p + 46 > buf.length || buf.readUInt32LE(p) !== 0x02014b50) throw bad('This file is damaged or incomplete.', 'CORRUPTED_FILE');
-    const nameLen = buf.readUInt16LE(p + 28);
-    const extraLen = buf.readUInt16LE(p + 30);
-    const commentLen = buf.readUInt16LE(p + 32);
-    names.push(buf.toString('utf8', p + 46, p + 46 + nameLen));
-    p += 46 + nameLen + extraLen + commentLen;
-  }
-  return names;
 }
 
-function inspectOffice(buf) {
-  const names = zipEntryNames(buf);
-  if (!names.includes('[Content_Types].xml')) throw bad('This is not a valid Word or PowerPoint file.');
-  if (names.some((n) => /vbaProject\.bin$|\/activeX\//i.test(n))) {
-    throw bad('Files with macros or ActiveX controls aren’t allowed. Save it as a normal .docx / .pptx or a PDF.', 'UNSAFE_FILE');
+/**
+ * Full inspection of an uploaded file.
+ * @returns {{kind:string, mimeType:string, hash:string, size:number, pageCount:number|null}}
+ * @throws {Error} when the content does not match an accepted type
+ */
+async function inspectUpload(filePath, declaredExt = '') {
+  const stat = await fs.promises.stat(filePath);
+  if (!stat.size) throw new Error('That file is empty');
+
+  const head = await readHead(filePath, 8);
+  let kind = null;
+
+  if (head.subarray(0, 5).equals(SIGNATURES.pdf)) {
+    kind = 'pdf';
+  } else if (head.subarray(0, 4).equals(SIGNATURES.zip)) {
+    const inner = await zipKind(filePath);
+    if (inner === 'xlsx') throw new Error('Spreadsheets are not accepted. Upload a PDF, Word or PowerPoint file.');
+    if (!inner) throw new Error('That file looks like a ZIP archive, not a Word or PowerPoint document');
+    kind = inner;
+  } else {
+    throw new Error('That file is not a valid PDF, Word (.docx) or PowerPoint (.pptx) document');
   }
-  if (names.includes('word/document.xml')) return { kind: 'docx', pageCount: null };
-  if (names.includes('ppt/presentation.xml')) {
-    const slides = names.filter((n) => /^ppt\/slides\/slide\d+\.xml$/.test(n)).length;
-    if (!slides) throw bad('This presentation has no slides.', 'EMPTY_FILE');
-    return { kind: 'pptx', pageCount: slides };
+
+  // The real type wins, but a mismatch with the claimed extension is worth refusing:
+  // it is almost always a mistake, and silently accepting it confuses downloads.
+  const ext = String(declaredExt || '').toLowerCase().replace(/^\./, '');
+  if (ext && ext !== kind) {
+    throw new Error(`This file is really a ${kind.toUpperCase()} but was named .${ext}. Please upload it with the correct extension.`);
   }
-  throw bad('Only PDF, Word (.docx) and PowerPoint (.pptx) files are supported.');
+
+  const MIME = {
+    pdf: 'application/pdf',
+    docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+    pptx: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+  };
+
+  return {
+    kind,
+    mimeType: MIME[kind],
+    hash: await hashFile(filePath),
+    size: stat.size,
+    pageCount: kind === 'pdf' ? await pdfPageCount(filePath) : null,
+  };
 }
 
-/** Reads the file and returns { kind, mime, ext, pageCount }. Throws a 400 AppError when it isn't acceptable. */
-async function inspectFile(filePath) {
-  const buf = await fs.promises.readFile(filePath);
-  if (!buf.length) throw bad('This file is empty.', 'EMPTY_FILE');
-  let info;
-  if (buf.slice(0, 5).toString('latin1') === '%PDF-') info = inspectPdf(buf);
-  else if (buf.length > 4 && buf.readUInt32LE(0) === 0x04034b50) info = inspectOffice(buf);
-  else throw bad('Unsupported or unsafe file. Upload a PDF, .docx or .pptx file.');
-  return { ...info, mime: FILE_TYPES[info.kind].mime, ext: FILE_TYPES[info.kind].ext };
-}
-
-module.exports = { inspectFile, inspectPdf, inspectOffice };
+module.exports = { inspectUpload, hashFile, readHead, pdfPageCount };

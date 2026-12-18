@@ -1,258 +1,188 @@
-# StudySphere
+# StudySphere V2
 
-**Unit-wise academic notes, checked by seniors.**
+An academic resource platform for engineering students. Notes, short notes,
+previous year questions and solved questions, filed by **year → branch or cycle
+→ semester → subject → unit → category**, with a Senior Verifier review step
+before anything carries a badge.
 
-StudySphere is a notes-sharing platform for college students. Students upload notes, previous-year
-papers, solved papers and important questions, filed by university → course → semester → subject → unit.
-Everyone can search, preview, download, rate and save them. **Senior Verifiers**, accounts created only by
-an administrator, review each note and verify it, request changes, or reject it. Verified notes carry a
-**Senior Verified** seal everywhere they appear.
+This is a **separate project** from StudySphere V1. It uses its own database
+(`studysphere_v2`), its own upload folder and its own credentials. Nothing here
+touches the V1 database or its files.
 
 ---
 
-## What's in it
+## What changed from V1
 
-| Area | Highlights |
-|---|---|
-| **Smart search** | Case-insensitive, partial words, abbreviations and synonyms (DSA ⇄ Data Structures and Algorithms, DBMS, OS, CN, Maths…), unit variants (Unit 1 = Unit-1 = Unit I = Module 1), semester variants, typo tolerance with “Did you mean”, tiered ranking (exact title > title phrase > subject > tags > description > synonyms/typos), searches title, description, subject, course, semester, unit, tags and uploader. Suggestions while typing, recent searches, filters, sorting. All on the backend, using the `searchTokens` index. |
-| **Uploads** | Drag and drop, file name/size, PDF preview before submitting, upload progress with cancel, double-submit protection. PDF, Word (.docx) and PowerPoint (.pptx). **The file's real bytes are inspected**: renamed executables, empty, truncated, password-protected or scripted PDFs, and macro-enabled Office files are rejected. Random stored filenames, SHA-256 duplicate detection, similar-title warning. |
-| **Quality checks** | A live checklist before submitting (title, subject, unit, description, tags, academic year, categorisation mismatches such as “title says Unit 3 but it's filed under Unit 1”, duplicates). Each note shows *Complete*, *Needs more information*, *Pending review* or *Verified*. These checks cover completeness only, never academic correctness. |
-| **Senior verification** | Separate login at `/senior/login`, separate review desk, review queue (oldest first), full review page, **Verify / Request changes / Reject** (reason required), verification history, resubmission loop, atomic decisions (two seniors can't collide), seniors can't review their own uploads. |
-| **Notifications** | In-app notifications when a note is verified, rejected, has changes requested, or a resubmitted note is reviewed. Unread count, mark read / all read, delete. |
-| **Discovery** | Personal dashboard (recommended, recently viewed, recently verified, just uploaded, popular subjects, your uploads' review status), related notes, filters for subject, course, semester, unit, academic year, senior verified, rating. |
-| **Design** | A full redesign: sidebar app shell, light and dark mode, responsive down to phones, skeleton loaders, empty states, toasts, accessible dialogs, keyboard support (`/` focuses search; arrow keys move through suggestions). |
-| **Kept from before** | Subjects and units, reviews with helpful votes, bookmarks, reports and moderation, reputation and badges, syllabus coverage heat map, leaderboard, admin panel. |
+| | V1 | V2 |
+| --- | --- | --- |
+| Categories | 5 (Full Notes, Short Notes, PYQ, Solved Paper, Important Questions) | **Exactly 4**: Notes, Short Notes, Previous Year Questions, Solved Questions |
+| Unit | Optional for question papers | **Mandatory for every material** |
+| Hierarchy | University → Course → Semester | Scheme → Year → Cycle/Branch/Cluster → Semester → Subject → Unit |
+| Catalogue | Created implicitly by uploads | **Seeded from the syllabus before any upload exists** |
+| Frontend | Vanilla HTML/CSS/JS | React 18 + Vite + TypeScript + Tailwind |
+| Logout | Token stayed valid until expiry | **Revoked immediately** by token id |
+| Live updates | None | Server-sent events; an open dashboard updates when a senior acts elsewhere |
 
-## Tech stack
+`CHANGES.md` has the full list, file by file.
 
-- **Backend:** Node.js 18+, Express 4, MongoDB with Mongoose 8, JWT auth, bcrypt, Multer, Helmet, express-rate-limit
-- **Frontend:** plain HTML, CSS and JavaScript (no framework, no build step), served by Express
-- **Tests:** Node's built-in test runner, Supertest, mongodb-memory-server
+---
 
-## Project structure
+## Architecture
 
-```text
-StudySphere/
-├── server.js                 Express app: security headers, routes, serves the frontend
-├── seed.js                   Demo data (npm run seed)
-├── config/                   constants (roles, statuses, file types), db, multer
-├── models/                   User, Subject, Resource, Review, Bookmark, Report,
-│                             VerificationLog, Notification, ViewHistory
-├── controllers/              one per area (auth, resources, search, senior, notifications…)
-├── routes/                   URL → validation → controller
-├── middleware/               auth, role checks, validation, uploads, rate limits, errors
-├── utils/
-│   ├── searchEngine.js       normalisation, synonyms, unit variants, typo tolerance, ranking
-│   ├── fileInspect.js        checks real file content (PDF / DOCX / PPTX)
-│   ├── quality.js            completeness checks + quality level
-│   ├── recommend.js          recommendations and related notes
-│   ├── migrate.js            safe upgrade of existing databases
-│   └── notify.js, ranking.js, reputation.js, duplicateCheck.js, normalize.js, serialize.js
-├── scripts/                  create-senior.js, migrate.js
-├── tests/                    end-to-end API tests (npm test)
-├── frontend/                 index.html, css/styles.css, js/app.js, js/theme.js
-└── uploads/                  stored files (git-ignored)
+```
+Browser  ──►  React 18 + Vite client (client/)
+                 │  bearer token in localStorage, TanStack Query cache
+                 ▼
+              Express 4 API (routes/ → controllers/ → models/)
+                 │  JWT verified and role re-read from the database per request
+                 ▼
+              MongoDB 6+ via Mongoose 8   (database: studysphere_v2)
+                 │
+                 └──► uploads/  — files on disk, never served statically
 ```
 
-## Getting started
+Uploaded files are reachable only through `/api/materials/:id/preview` and
+`/download`, which check visibility, ownership and moderation first.
 
-### Prerequisites
-- Node.js 18 or newer
-- MongoDB (local, or a free MongoDB Atlas cluster)
+---
 
-### 1. Install
-```bash
-git clone https://github.com/TakshilShetty/StudySphere.git
-cd StudySphere
+## Prerequisites
+
+- **Node.js 18 or newer** (20 LTS recommended) — <https://nodejs.org>
+- **MongoDB**, either a free Atlas cluster or MongoDB Community Server locally
+- **Windows users**: PowerShell. `SETUP_GUIDE.md` walks through it from an empty folder.
+
+Check what you have:
+
+```powershell
+node --version
+npm --version
+```
+
+---
+
+## Quick start
+
+```powershell
+# 1. Install
 npm install
-```
+npm run client:install
 
-### 2. Configure
-```bash
-cp .env.example .env
-```
-Edit `.env`. At minimum set `MONGO_URI` and a long random `JWT_SECRET`:
-```bash
+# 2. Configure
+Copy-Item .env.example .env
 node -e "console.log(require('crypto').randomBytes(48).toString('hex'))"
+#    paste that into JWT_SECRET in .env, and set MONGO_URI and ADMIN_PASSWORD
+
+# 3. Create the database, then fill the catalogue
+npm run db:init
+npm run seed:academics
+
+# 4. Create the first administrator, then a Senior Verifier
+npm run seed:admin
+npm run create:senior
+
+# 5. Optional demonstration data
+npm run seed:materials
+
+# 6. Run it
+npm run dev              # API on http://localhost:5000
+npm run client:dev       # client on http://localhost:5173
 ```
 
-### 3. Load demo data (optional)
-```bash
-npm run seed
-```
-This creates an admin, five students, subjects, 29 sample notes, reviews, and **one demo Senior Verifier**.
-No verifications are faked: every note starts as *Pending review*.
+Open <http://localhost:5173>. The Vite dev server proxies `/api` to port 5000,
+so there is no CORS to configure while developing.
 
-| Role | Email | Password | Sign in at |
-|---|---|---|---|
-| Admin | admin@studysphere.test | Admin@12345 | `/#/login` |
-| Student | ananya@example.com (also rahul@, meera@, karthik@, sneha@example.com) | Student@123 | `/#/login` |
-| Senior Verifier | senior@studysphere.test | Senior@12345 | `/senior/login` |
+**Order matters.** `seed:academics` needs the database to exist, `create:senior`
+needs an administrator, and `seed:materials` needs both a catalogue and accounts
+to attribute uploads to. Each script says what to run next.
 
-Change or delete these accounts before deploying publicly. `npm run seed -- --force` wipes everything and reseeds.
+### Single-port production mode
 
-### 4. Run
-```bash
-npm run dev        # with auto-restart
-# or
-npm start
-```
-Open **http://localhost:5000**. Senior portal: **http://localhost:5000/senior/login**.
-
-### 5. Test
-```bash
-npm test
-```
-This runs 36 end-to-end API tests against a temporary in-memory MongoDB, which downloads automatically
-the first time. They cover registration and both login portals, forged-role tokens, file-content
-validation, duplicate handling, case-insensitive, partial, synonym and typo search, the full verify /
-reject / request-changes / resubmit workflow, badge genuineness, notifications, recommendations, and
-upgrading an old database.
-
-## Senior Verifier accounts
-
-Students can never become seniors by themselves: registration ignores any `role` field, and the
-generic “change user role” admin endpoint refuses the senior role. Senior accounts are created in one of
-two ways:
-
-1. **Admin dashboard → Senior Verifiers → Create a Senior Verifier.** Admins can also deactivate
-   seniors and reset their passwords (which signs them out everywhere).
-2. **Command line**, for the very first senior:
-   ```bash
-   npm run create:senior -- --name "Dr. Asha Rao" --email asha.rao@college.edu.in --department "CSE" --designation "Assistant Professor"
-   ```
-   The password is asked for interactively, or read from `SENIOR_PASSWORD`.
-
-To allow only official email addresses for seniors, set `SENIOR_EMAIL_DOMAINS` (for example
-`rvce.edu.in,vcetputtur.ac.in`).
-
-Seniors sign in at `/senior/login` (stricter rate limit: 10 attempts per 15 minutes). A senior who
-tries the student login is redirected to the senior portal.
-
-### How the badge stays genuine
-- Every decision is written to the append-only `VerificationLog` collection.
-- A note shows **Senior Verified** only if its status is `verified` **and** it has `verifiedBy`,
-  `verifiedAt` and a link to the `VerificationLog` entry. Setting the status field alone (even
-  directly in the database) does not produce a badge. A test checks this.
-- If the uploader later changes a verified note's title, description, unit, category or file, the
-  badge is removed and the note goes back into the queue. Changing only tags or the year keeps it.
-- A rejection hides the note from other students. The uploader still sees it, with the reason.
-
-## Environment variables
-
-| Variable | Required | Default | Purpose |
-|---|---|---|---|
-| `MONGO_URI` | yes | | MongoDB connection string |
-| `JWT_SECRET` | yes | | Signs login tokens; 32+ random characters |
-| `JWT_EXPIRES_IN` | | `7d` | Token lifetime |
-| `PORT` | | `5000` | HTTP port |
-| `NODE_ENV` | | `development` | `production` hides error details |
-| `CORS_ORIGIN` | | | Only if the frontend runs on another origin |
-| `TRUST_PROXY` | | | Set to `1` behind Render, Railway or Nginx |
-| `UPLOAD_DIR` | | `./uploads` | Where files are stored |
-| `MAX_FILE_SIZE_MB` | | `20` | Upload size limit |
-| `REQUIRE_APPROVAL` | | `false` | Hold new uploads for an admin before publishing |
-| `REQUIRE_LOGIN_FOR_DOWNLOAD` | | `false` | Require login to preview or download |
-| `REPORT_AUTO_HIDE_THRESHOLD` | | `5` | Reports before a note is auto-hidden |
-| `RANKING_PRIOR_MEAN` | | `3.5` | Bayesian rating prior |
-| **`SENIOR_EMAIL_DOMAINS`** | | | **New.** Comma-separated domains allowed for senior emails |
-| **`SENIOR_PASSWORD`** | | | **New.** Non-interactive password for `npm run create:senior` |
-| **`SENIOR_DEMO_EMAIL`** / **`SENIOR_DEMO_PASSWORD`** | | `senior@studysphere.test` / `Senior@12345` | **New.** Demo senior created by `npm run seed` |
-| `ADMIN_NAME` / `ADMIN_EMAIL` / `ADMIN_PASSWORD` | | | Admin created by the seed scripts |
-
-## Database changes
-
-All changes are **additive**. Nothing existing is renamed or removed, and ratings, downloads,
-reviews, files and statuses are untouched.
-
-**`users`**: `role` now allows `student | senior | admin`; new optional `department`, `designation`,
-`createdBy` (the admin who created a senior) and `recentSearches` (hidden by default).
-
-**`resources`**, new fields:
-- Verification: `verificationStatus` (`pending | verified | rejected | changes_requested`), and
-  `verification.{verifiedBy, verifiedAt, comment, reviewedBy, reviewedAt, log}`, `revision`, `resubmittedAt`
-- Quality: `quality.{checks, missing}`
-- Upload metadata: `academicYear`, `file.kind` (`pdf | docx | pptx`), `file.pageCount`
-- Denormalised for search and filters: `subjectCode`, `subjectAcronym`, `university`, `course`, `semester`, `uploaderName`
-- Search index: `searchText`, `searchTokens` (hidden by default), `schemaVersion`
-- New indexes: `searchTokens`, `verificationStatus + createdAt`, reviewer, verified date, `academicYear`, `schemaVersion`
-
-**New collections:** `verificationlogs` (append-only decision history), `notifications` (auto-deleted
-after 180 days), `viewhistories` (one row per user and note, for “recently viewed” and recommendations).
-
-**Upgrading an existing database:** just start the server. On startup it upgrades any note written by
-the old version (fills the new fields, builds the search index, sets status *Pending review*). You can
-also run it yourself, which additionally syncs indexes:
-```bash
-npm run migrate            # only notes that need it
-npm run migrate -- --all   # rebuild everything
+```powershell
+npm run build            # builds the client into client/dist
+npm start                # Express serves the API and the built client on :5000
 ```
 
-## API overview
+---
 
-Existing endpoints keep working. New or changed ones:
+## URLs
 
-| Method | Path | Who | What |
-|---|---|---|---|
-| POST | `/api/auth/senior/login` | public | Senior sign-in (seniors only) |
-| POST | `/api/auth/logout` | logged in | Logout |
-| GET | `/api/search` | public | Smart search; new filters `unitNumber`, `academicYear`, `verified`; returns `interpreted`, `didYouMean` |
-| GET | `/api/search/suggest` | public | Typing suggestions (subjects, notes, corrections) |
-| GET / DELETE | `/api/search/recent` | logged in | Recent searches |
-| GET | `/api/search/filters` | public | Values for filter dropdowns |
-| POST | `/api/resources` | logged in | Upload (PDF / DOCX / PPTX, content-checked), new `academicYear` |
-| POST | `/api/resources/quality-check` | public | Pre-submit checklist |
-| PUT | `/api/resources/:id` | owner/admin | Edit; resubmits notes with changes requested or rejected |
-| PUT | `/api/resources/:id/file` | owner | Replace the file |
-| GET | `/api/senior/overview` · `/queue` · `/queue/subjects` · `/history` · `/resources/:id` | senior | Review desk data |
-| POST | `/api/senior/resources/:id/verify` · `/reject` · `/request-changes` | senior | Decisions (reason required for reject / changes) |
-| GET | `/api/notifications` · `/unread-count` | logged in | Your notifications |
-| PATCH | `/api/notifications/:id/read` · `/read-all` | logged in | Mark read |
-| DELETE | `/api/notifications/:id` | logged in | Remove |
-| GET / POST | `/api/admin/seniors` | admin | List / create seniors |
-| PATCH | `/api/admin/seniors/:id` | admin | Edit, deactivate or reactivate |
-| POST | `/api/admin/seniors/:id/reset-password` | admin | Reset a senior's password |
-| GET | `/api/dashboard` | logged in | Now also returns recommendations, recently viewed, verified notes, popular subjects, review status |
+| Path | Who |
+| --- | --- |
+| `/` | Public landing page |
+| `/login`, `/register` | Students |
+| `/senior/login` | Senior Verifiers (separate portal) |
+| `/dashboard` | Signed-in students — subjects first |
+| `/senior` | Senior Verifier portal |
+| `/admin` | Administration |
+| `/api/health` | Liveness check |
 
-## Security notes
+---
 
-- Roles are **never** taken from the browser or the token. Every request reloads the account from
-  MongoDB, and `seniorOnly` / `adminOnly` check that stored role. A forged token claiming “senior” is refused (tested).
-- Passwords: bcrypt (cost 12). Changing or resetting a password invalidates older tokens. Login
-  responses take the same time whether or not the email exists.
-- Rate limits: API-wide, student login, a stricter senior login, uploads, writes and review actions.
-- Validation: every route whitelists its fields (no mass assignment), `$` and dotted keys are stripped
-  (no NoSQL injection), and regex input is escaped.
-- Files: magic-byte inspection, random stored names, no static serving of uploads (only through
-  permission-checked endpoints), `nosniff`, a strict Content-Security-Policy, and private caching for
-  non-public files.
-- Notifications, edits, resubmissions and file replacements are scoped to their owner on the server.
-- Self-service “forgot password” email is not included, because the project has no email service. Admins reset
-  senior passwords, and all users can change their own password in Account settings.
+## The four categories
 
-## Files changed in this upgrade
+1. **Notes**
+2. **Short Notes**
+3. **Previous Year Questions**
+4. **Solved Questions**
 
-**New:** `models/VerificationLog.js`, `models/Notification.js`, `models/ViewHistory.js`,
-`controllers/seniorController.js`, `controllers/notificationController.js`, `routes/seniorRoutes.js`,
-`routes/notificationRoutes.js`, `utils/searchEngine.js`, `utils/fileInspect.js`, `utils/quality.js`,
-`utils/recommend.js`, `utils/notify.js`, `utils/migrate.js`, `scripts/create-senior.js`, `scripts/migrate.js`,
-`tests/helpers.js`, `tests/api.test.js`, `frontend/js/theme.js`
+Defined once in `config/constants.js` and used everywhere: units, upload, edit,
+filters, search, counts, seeds and backend validation. A unit page always shows
+all four, including the ones at zero.
 
-**Rewritten:** `controllers/resourceController.js`, `controllers/searchController.js`,
-`routes/resourceRoutes.js`, `routes/searchRoutes.js`, `config/multer.js`, `middleware/upload.js`,
-`frontend/js/app.js`, `frontend/css/styles.css`, `frontend/index.html`, `README.md`
+A file format (PDF, DOCX, PPTX) is **not** a category. Every material belongs to
+exactly one unit, question papers included.
 
-**Updated:** `server.js` (new routes, serves `frontend/`, `/senior/login`, startup upgrade),
-`config/constants.js`, `models/Resource.js`, `models/User.js`, `controllers/authController.js`,
-`controllers/adminController.js`, `controllers/dashboardController.js`, `controllers/subjectController.js`,
-`controllers/coverageController.js`, `controllers/reviewController.js`, `controllers/bookmarkController.js`,
-`routes/authRoutes.js`, `routes/adminRoutes.js`, `routes/dashboardRoutes.js`, `middleware/role.js`,
-`middleware/rateLimit.js`, `middleware/validate.js`, `utils/serialize.js`, `utils/reputation.js`,
-`seed.js`, `package.json`, `.env.example`, `frontend/README.md`
+---
 
-**Bugs fixed along the way**
-- Searching “dsa unit 1” hid notes titled “DSA Unit 1” that were filed under another unit, or under no unit,
-  because “unit 1” was applied as a hard filter. It is now a ranking signal.
-- The server only served a `public/` folder that didn't exist, so the website never loaded. It now
-  serves `frontend/` (or `public/` if you add one).
-- The README described `backend/` and `frontend/public/` folders that don't exist.
+## What "Senior Verified" means
+
+A badge appears only when **all** of these hold:
+
+- `verificationStatus` is `verified`
+- a `VerificationRecord` exists for that decision
+- a real senior account is recorded as the verifier
+- the approved revision equals the material's **current** revision
+
+Change the file, the title, the unit or the category after approval and the
+badge is withdrawn automatically; the material returns to the queue as a new
+revision. The server computes this; a client cannot ask for a badge.
+
+Automated quality checks cover **completeness only** — a title, a description, a
+readable file. They never assess academic accuracy and never grant a badge.
+
+---
+
+## Documentation
+
+| File | What it covers |
+| --- | --- |
+| `SETUP_GUIDE.md` | Windows and VS Code, from an empty folder |
+| `DATABASE_SETUP.md` | Atlas and local MongoDB, scripts, backup, restore |
+| `DATABASE_SCHEMA.md` | Collections, fields, indexes, relationships |
+| `API_DOCUMENTATION.md` | Every endpoint, body, response and permission |
+| `SECURITY.md` | Controls, the V1 review, fixes and residual limitations |
+| `SAMPLE_DATA.md` | Catalogue coverage, sources, rights and gaps |
+| `CHANGES.md` | What was added, replaced, kept and retired |
+| `FILE_STRUCTURE.md` | What each directory and important file is for |
+| `TESTING.md` | What was run, what passed, and what was not run |
+| `GITHUB_GUIDE.md` | Branch, compare, replace and roll back safely |
+| `DEPLOYMENT.md` | Hosting the API, client, database and uploads |
+| `TROUBLESHOOTING.md` | Common Windows, database and port problems |
+
+---
+
+## Honest notes
+
+- **Unit titles are placeholders** for most subjects. The 2025 scheme document
+  gave unit *counts* but not titles. Units are seeded as "Unit 1" … "Unit 5" and
+  flagged `titleVerified: false`; the UI marks them and an administrator can fill
+  in the real titles from `/admin/catalogue`. See `SAMPLE_DATA.md`.
+- **Previous Year Questions are external links only.** No generated question set
+  is presented as a genuine past paper, because that would be a lie. Real papers
+  are linked at their source.
+- **Fourth year has no catalogue.** No reliable source was available, so those
+  branches exist in the selection path but return an explicit "no verified
+  subject list yet" message rather than an invented curriculum.
+- **The database-backed tests were not executed by the author of this build.**
+  `TESTING.md` records exactly what was and was not run, and why.

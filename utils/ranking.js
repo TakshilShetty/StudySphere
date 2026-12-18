@@ -1,79 +1,48 @@
-// Trust-aware ranking.
-//
-// A resource with a single 5-star review should NOT outrank one with 40 reviews
-// averaging 4.6. We use a Bayesian average: every resource starts with
-// PRIOR_WEIGHT "virtual" reviews at PRIOR_MEAN, so few reviews = pulled toward the
-// prior and many reviews = dominated by the real average.
-//
-//   bayes = (count * avg + m * C) / (count + m)
-//
-// The final 0-100 "trust score" blends:
-//   75 pts  rating quality (Bayesian average scaled 1..5 -> 0..1)
-//   15 pts  popularity     (log-scaled download count, saturates near 1000)
-//   10 pts  uploader reputation (saturates at 200 points)
-
-const mongoose = require('mongoose');
+'use strict';
 const { RANKING } = require('../config/constants');
 
-const round = (n, d = 2) => Math.round((Number(n) || 0) * 10 ** d) / 10 ** d;
-const clamp01 = (n) => Math.max(0, Math.min(1, n));
-
-function bayesianAverage(avgRating, reviewCount) {
-  const { PRIOR_MEAN: C, PRIOR_WEIGHT: m } = RANKING;
-  if (!reviewCount) return C;
-  return (reviewCount * avgRating + m * C) / (reviewCount + m);
+/**
+ * Bayesian average: a single five-star review should not outrank a note with
+ * forty reviews averaging 4.6. Every material starts with PRIOR_WEIGHT
+ * imaginary reviews at PRIOR_MEAN, which the real reviews then pull on.
+ */
+function bayesianRating(avgRating = 0, reviewCount = 0) {
+  const { PRIOR_MEAN, PRIOR_WEIGHT } = RANKING;
+  if (!reviewCount) return PRIOR_MEAN;
+  return (PRIOR_MEAN * PRIOR_WEIGHT + avgRating * reviewCount) / (PRIOR_WEIGHT + reviewCount);
 }
-
-function computeTrustScore({ bayesRating, downloadCount = 0, uploaderReputation = 0 }) {
-  const quality = clamp01(((bayesRating ?? RANKING.PRIOR_MEAN) - 1) / 4) * 75;
-  const popularity = clamp01(Math.log10(1 + downloadCount) / 3) * 15;
-  const reputation = clamp01(uploaderReputation / 200) * 10;
-  return round(quality + popularity + reputation);
-}
-
-const toObjectId = (id) => new mongoose.Types.ObjectId(String(id));
 
 /**
- * Re-aggregate a resource's review stats (average, count, Bayesian rating), then refresh
- * the uploader's reputation, which in turn re-scores all of that uploader's resources.
+ * Trust score 0-100 used for default ordering. Verification is the single
+ * biggest factor, then rating, then real usage, minus a penalty for reports.
  */
-async function recalculateResource(resourceId) {
-  const Resource = require('../models/Resource');
-  const Review = require('../models/Review');
-  const { recalculateReputation } = require('./reputation');
-
-  const [agg] = await Review.aggregate([
-    { $match: { resource: toObjectId(resourceId) } },
-    { $group: { _id: null, avg: { $avg: '$rating' }, count: { $sum: 1 } } },
-  ]);
-  const avg = agg ? agg.avg : 0;
-  const count = agg ? agg.count : 0;
-
-  const resource = await Resource.findByIdAndUpdate(
-    resourceId,
-    { avgRating: round(avg), reviewCount: count, bayesRating: round(bayesianAverage(avg, count), 4) },
-    { new: true }
-  ).select('uploader');
-  if (resource) await recalculateReputation(resource.uploader);
+function trustScore(material = {}) {
+  const verified = material.verificationStatus === 'verified' ? 35 : 0;
+  const rating = (bayesianRating(material.avgRating, material.reviewCount) / 5) * 30;
+  const reviews = Math.min(Math.log10((material.reviewCount || 0) + 1) * 10, 10);
+  const downloads = Math.min(Math.log10((material.downloadCount || 0) + 1) * 8, 15);
+  const completeness = ((material.quality?.score || 0) / 100) * 10;
+  const reports = Math.min((material.reportCount || 0) * 5, 25);
+  return Math.max(0, Math.min(100, Math.round(verified + rating + reviews + downloads + completeness - reports)));
 }
 
-/** Cheap re-score of one resource (used after a download, when reputation hasn't changed). */
-async function rescoreResource(resourceId) {
-  const Resource = require('../models/Resource');
-  const User = require('../models/User');
-  const resource = await Resource.findById(resourceId).select('bayesRating downloadCount uploader');
-  if (!resource) return;
-  const uploader = await User.findById(resource.uploader).select('reputation');
-  const score = computeTrustScore({
-    bayesRating: resource.bayesRating,
-    downloadCount: resource.downloadCount,
-    uploaderReputation: uploader ? uploader.reputation : 0,
-  });
-  await Resource.updateOne({ _id: resource._id }, { score });
+/** Recomputes the cached rating/score fields on a material document in place. */
+function applyRankingFields(material) {
+  material.bayesRating = Number(bayesianRating(material.avgRating, material.reviewCount).toFixed(4));
+  material.score = trustScore(material);
+  return material;
 }
 
-/** Stats refresh that never throws into a request handler: a stale score must not fail a review. */
-const refreshStats = (resourceId) =>
-  recalculateResource(resourceId).catch((err) => console.error('refreshStats failed:', err.message));
+/** Mongo sort spec for each public sort option. */
+function sortSpec(option = 'relevance') {
+  switch (option) {
+    case 'rating':    return { bayesRating: -1, reviewCount: -1, createdAt: -1 };
+    case 'reviews':   return { reviewCount: -1, bayesRating: -1 };
+    case 'newest':    return { createdAt: -1 };
+    case 'downloads': return { downloadCount: -1, createdAt: -1 };
+    case 'verified':  return { verificationStatus: 1, 'verification.verifiedAt': -1 };
+    default:          return { score: -1, createdAt: -1 };
+  }
+}
 
-module.exports = { bayesianAverage, computeTrustScore, recalculateResource, rescoreResource, refreshStats, round };
+module.exports = { bayesianRating, trustScore, applyRankingFields, sortSpec };

@@ -1,0 +1,183 @@
+/*
+ * Fonts are bundled, not fetched. Vite rewrites these to hashed files served
+ * from the app's own origin, so there is no CDN request at runtime, the
+ * Content-Security-Policy needs no font host, and the app renders correctly
+ * with no internet connection. `wght` only: the width and optical-size axes
+ * are not used, and leaving them out keeps the download small.
+ */
+@import '@fontsource-variable/bricolage-grotesque/wght.css';
+@import '@fontsource-variable/jetbrains-mono/wght.css';
+
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+/* ──────────────────────────────────────────────────────────────────────────
+ * StudySphere — "Field Notes"
+ *
+ * A two-ink risograph palette on warm stock: hard outlines, offset shadows,
+ * and three inks that each carry one meaning.
+ *
+ *   coral   — actions, links, the current selection
+ *   teal    — verification, and nothing else anywhere in the app
+ *   mustard — a unit that holds material but has not been verified
+ *
+ * Values are channel triplets so Tailwind can apply opacity to them.
+ * Every foreground/background pair below is checked against WCAG AA
+ * (4.5:1 for body text, 3:1 for large text and UI boundaries) by
+ * scripts/check-contrast.mjs.
+ * ────────────────────────────────────────────────────────────────────────── */
+@layer base {
+  :root {
+    --ink: 20 31 28;                /* near-black with a green cast */
+    --ink-muted: 74 90 86;
+    --ink-faint: 109 122 117;
+    --surface: 251 248 242;         /* card stock */
+    --surface-raised: 255 253 248;
+    --surface-sunken: 242 237 228;  /* page stock */
+    --line: 214 203 186;            /* quiet divider */
+    --line-strong: 20 31 28;        /* the hard outline */
+    --accent: 184 71 48;            /* coral, darkened for white text */
+    --accent-soft: 253 241 237;
+    --accent-contrast: 255 247 244;
+    --verified: 14 98 84;           /* teal — verification only */
+    --verified-soft: 221 239 234;
+    --verified-contrast: 242 251 248;
+    --partial: 224 168 46;          /* mustard fill */
+    --partial-contrast: 20 31 28;
+    --warn: 132 92 8;               /* mustard, darkened for text */
+    --warn-soft: 250 240 216;
+    --danger: 157 32 25;
+    --danger-soft: 250 230 227;
+    --danger-contrast: 255 246 243;
+    --shadow: 20 31 28;             /* the offset second ink pass */
+    color-scheme: light;
+  }
+
+  /*
+   * Dark is not an inversion — it is the same three inks printed on dark
+   * stock. Each ink is lightened enough to clear 4.5:1 on that stock, and
+   * anything used as a fill gets a dark contrast colour rather than white.
+   */
+  .dark {
+    --ink: 237 231 219;
+    --ink-muted: 163 176 171;
+    --ink-faint: 122 135 130;
+    --surface: 28 39 36;
+    --surface-raised: 37 50 48;
+    --surface-sunken: 18 27 25;
+    --line: 50 64 60;
+    --line-strong: 106 122 116;
+    --accent: 240 128 99;
+    --accent-soft: 57 32 26;
+    --accent-contrast: 42 13 6;     /* dark ink on coral, never white */
+    --verified: 69 201 166;
+    --verified-soft: 12 42 35;
+    --verified-contrast: 5 35 28;
+    --partial: 224 168 46;
+    --partial-contrast: 20 31 28;
+    --warn: 239 186 74;
+    --warn-soft: 51 38 7;
+    --danger: 255 138 116;
+    --danger-soft: 58 24 18;
+    --danger-contrast: 42 10 5;
+    --shadow: 8 14 13;
+    color-scheme: dark;
+  }
+
+  * { @apply border-line; }
+
+  html { -webkit-text-size-adjust: 100%; }
+
+  body {
+    @apply bg-surface-sunken text-ink font-sans antialiased;
+    overflow-x: hidden;
+  }
+
+  /* Headings carry the heavier end of the variable weight axis. */
+  h1, h2, h3 { font-weight: 700; }
+
+  /* Figures line up in columns wherever a count is shown. */
+  .tabular, td, th { font-variant-numeric: tabular-nums; }
+
+  /*
+   * The focus ring is a hard offset outline rather than a soft glow, so it
+   * belongs to the same drawing language as everything else.
+   */
+  :focus-visible {
+    @apply outline-none ring-2 ring-accent ring-offset-2 ring-offset-surface;
+    border-radius: 2px;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after {
+      animation-duration: 0.01ms !important;
+      animation-iteration-count: 1 !important;
+      transition-duration: 0.01ms !important;
+      scroll-behavior: auto !important;
+    }
+  }
+
+  ::selection { @apply bg-partial text-partial-contrast; }
+}
+
+@layer components {
+  /* Skeleton shimmer used by every loading state. */
+  .skeleton {
+    @apply relative overflow-hidden bg-line/60;
+  }
+  .skeleton::after {
+    content: '';
+    @apply absolute inset-0 -translate-x-full;
+    background-image: linear-gradient(90deg, transparent, rgb(var(--surface) / 0.55), transparent);
+    animation: shimmer 1.4s infinite;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .skeleton::after { animation: none; }
+  }
+
+  /* Hairline grid used by the subject bento. */
+  .hairline-grid { @apply border-t border-l border-line; }
+  .hairline-grid > * { @apply border-r border-b border-line; }
+
+  /*
+   * A small monospaced label: course codes, unit numbers, counts. Used often
+   * enough to be worth a class rather than five utilities each time.
+   */
+  .stamp {
+    @apply font-mono text-2xs uppercase tracking-[0.1em] text-ink-muted;
+  }
+
+  /*
+   * Staggered entrance for a list or grid. `backwards` holds the starting
+   * state during the delay so nothing flashes. The reduced-motion rule
+   * above disables all of it.
+   */
+  .stagger > * { animation: slide-up 220ms ease-out backwards; }
+  .stagger > *:nth-child(1)  { animation-delay: 0ms }
+  .stagger > *:nth-child(2)  { animation-delay: 35ms }
+  .stagger > *:nth-child(3)  { animation-delay: 70ms }
+  .stagger > *:nth-child(4)  { animation-delay: 105ms }
+  .stagger > *:nth-child(5)  { animation-delay: 140ms }
+  .stagger > *:nth-child(6)  { animation-delay: 175ms }
+  .stagger > *:nth-child(7)  { animation-delay: 210ms }
+  .stagger > *:nth-child(8)  { animation-delay: 245ms }
+  .stagger > *:nth-child(n+9) { animation-delay: 280ms }
+
+  /*
+   * A card that is a link presses towards its own shadow on hover, the way a
+   * stacked sheet of paper would, rather than floating upwards.
+   */
+  .lift {
+    @apply transition-[transform,box-shadow] duration-150;
+  }
+  .lift:hover {
+    @apply -translate-x-px -translate-y-px shadow-lifted;
+  }
+  .lift:active {
+    @apply translate-x-0.5 translate-y-0.5 shadow-none;
+  }
+}
+
+/* The PDF preview iframe gets a neutral backdrop in both themes. */
+.pdf-frame { @apply bg-surface-sunken; }

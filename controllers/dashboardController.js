@@ -1,149 +1,159 @@
-const Resource = require('../models/Resource');
-const Review = require('../models/Review');
-const Bookmark = require('../models/Bookmark');
-const User = require('../models/User');
-const ViewHistory = require('../models/ViewHistory');
-const Notification = require('../models/Notification');
+'use strict';
+const { Material, Subject, Bookmark, ViewHistory, Notification, AcademicGroup } = require('../models');
 const { asyncHandler } = require('../middleware/errorHandler');
-const { BADGES, badgeFor, PUBLIC_MATCH } = require('../config/constants');
-const { recommendFor } = require('../utils/recommend');
-const { serializeResource, parsePagination, paginationMeta, idOf, round } = require('../utils/serialize');
+const { serializeMaterial, serializeSubject, serializeGroup } = require('../utils/serialize');
+const { publicMatch } = require('../config/constants');
 
-const LIST_FIELDS = '-file.hash -file.storedName';
-const POPULATE = [
-  { path: 'uploader', select: 'name reputation' },
-  { path: 'subject', select: 'name code university course semester' },
-  { path: 'verification.verifiedBy', select: 'name designation department' },
-];
-const GENUINE_VERIFIED = { verificationStatus: 'verified', 'verification.log': { $ne: null } };
+/**
+ * GET /api/dashboard
+ *
+ * Subjects first (brief §5). Unrelated analytics are deliberately left off the
+ * main screen: this returns the student's own subjects, what they were last
+ * looking at, and their own upload status - nothing else.
+ */
+const studentDashboard = asyncHandler(async (req, res) => {
+  const prefs = req.user.preferences || {};
+  const needsSetup = !prefs.completedSetup || !prefs.group;
 
-function badgeProgress(reputation) {
-  const next = BADGES.find((b) => b.min > reputation);
-  return { badge: badgeFor(reputation), nextBadge: next ? next.name : null, pointsToNext: next ? next.min - reputation : 0 };
-}
+  let subjects = [];
+  let group = null;
+  if (!needsSetup) {
+    group = await AcademicGroup.findById(prefs.group);
+    const filter = { group: prefs.group, isActive: true };
+    if (prefs.yearOfStudy) filter.yearOfStudy = prefs.yearOfStudy;
+    if (prefs.semester) filter.$or = [{ semester: prefs.semester }, { semester: null }];
+    const all = await Subject.find(filter).sort({ electiveGroup: 1, name: 1 });
+    const chosen = new Set((prefs.electives || []).map(String));
+    subjects = all.filter((s) => s.electiveGroup === 'core' || chosen.has(String(s._id)));
+  }
 
-// GET /api/dashboard — summary cards + latest contributions for the logged-in student
-exports.getDashboard = asyncHandler(async (req, res) => {
-  const uid = req.user._id;
-
-  const [byStatus, totals, reviewsWritten, bookmarkCount, recent, topResource, helpful, byVerification, views, latest, verifiedNotes, popularSubjects, recommended, unread, me] = await Promise.all([
-    Resource.aggregate([{ $match: { uploader: uid } }, { $group: { _id: '$status', count: { $sum: 1 } } }]),
-    Resource.aggregate([
-      { $match: { uploader: uid, status: 'approved' } },
-      {
-        $group: {
-          _id: null,
-          downloads: { $sum: '$downloadCount' },
-          views: { $sum: '$viewCount' },
-          reviews: { $sum: '$reviewCount' },
-          weightedRating: { $sum: { $multiply: ['$avgRating', '$reviewCount'] } },
-        },
-      },
+  const [recentViews, savedCount, myCounts, unreadNotifications] = await Promise.all([
+    ViewHistory.find({ user: req.user._id }).sort({ viewedAt: -1 }).limit(6)
+      .populate({ path: 'material', select: 'title category subjectName unitNumber verificationStatus revision verification avgRating reviewCount moderationStatus uploader uploaderName' }),
+    Bookmark.countDocuments({ user: req.user._id }),
+    Material.aggregate([
+      { $match: { uploader: req.user._id, moderationStatus: { $ne: 'removed' } } },
+      { $group: { _id: '$verificationStatus', count: { $sum: 1 } } },
     ]),
-    Review.countDocuments({ user: uid }),
-    Bookmark.countDocuments({ user: uid }),
-    Resource.find({ uploader: uid }).select(LIST_FIELDS).sort({ createdAt: -1 }).limit(6).populate(POPULATE),
-    Resource.findOne({ uploader: uid, status: 'approved' }).select(LIST_FIELDS).sort({ score: -1 }).populate('subject', 'name code university course semester').populate('uploader', 'name reputation'),
-    Review.aggregate([{ $match: { user: uid } }, { $group: { _id: null, total: { $sum: '$helpfulCount' } } }]),
-    Resource.aggregate([{ $match: { uploader: uid, status: { $ne: 'removed' } } }, { $group: { _id: '$verificationStatus', count: { $sum: 1 } } }]),
-    ViewHistory.find({ user: uid }).sort({ viewedAt: -1 }).limit(12).lean(),
-    Resource.find({ ...PUBLIC_MATCH }).select(LIST_FIELDS).sort({ createdAt: -1 }).limit(6).populate(POPULATE).lean(),
-    Resource.find({ ...PUBLIC_MATCH, ...GENUINE_VERIFIED }).select(LIST_FIELDS).sort({ 'verification.verifiedAt': -1 }).limit(6).populate(POPULATE).lean(),
-    Resource.aggregate([
-      { $match: { ...PUBLIC_MATCH } },
-      { $group: { _id: '$subject', name: { $first: '$subjectName' }, course: { $first: '$course' }, semester: { $first: '$semester' }, notes: { $sum: 1 }, downloads: { $sum: '$downloadCount' }, views: { $sum: '$viewCount' } } },
-      { $addFields: { popularity: { $add: ['$downloads', { $multiply: ['$notes', 3] }, { $multiply: ['$views', 0.2] }] } } },
-      { $sort: { popularity: -1 } },
-      { $limit: 6 },
-    ]),
-    recommendFor(req.user, { limit: 6 }),
-    Notification.countDocuments({ user: uid, read: false }),
-    User.findById(uid).select('+recentSearches').lean(),
+    Notification.countDocuments({ user: req.user._id, readAt: null }),
   ]);
-
-  // Recently viewed, in viewing order, public notes only.
-  const viewedDocs = await Resource.find({ _id: { $in: views.map((v) => v.resource) }, ...PUBLIC_MATCH }).select(LIST_FIELDS).populate(POPULATE).lean();
-  const viewedById = new Map(viewedDocs.map((d) => [String(d._id), d]));
-  const recentlyViewed = views.map((v) => viewedById.get(String(v.resource))).filter(Boolean).slice(0, 6);
-
-  const verification = { pending: 0, verified: 0, rejected: 0, changes_requested: 0 };
-  byVerification.forEach((v) => {
-    verification[v._id || 'pending'] += v.count;
-  });
-
-  const uploads = { approved: 0, pending: 0, removed: 0 };
-  byStatus.forEach((s) => {
-    uploads[s._id] = s.count;
-  });
-  const t = totals[0] || { downloads: 0, views: 0, reviews: 0, weightedRating: 0 };
 
   res.json({
     success: true,
     data: {
-      user: req.user,
-      reputation: { points: req.user.reputation, ...badgeProgress(req.user.reputation) },
-      stats: {
-        uploads,
-        totalUploads: uploads.approved + uploads.pending + uploads.removed,
-        totalDownloads: t.downloads,
-        totalViews: t.views,
-        reviewsReceived: t.reviews,
-        averageRating: t.reviews ? round(t.weightedRating / t.reviews) : 0,
-        reviewsWritten,
-        helpfulVotesReceived: helpful[0] ? helpful[0].total : 0,
-        bookmarks: bookmarkCount,
-      },
-      verification,
-      unreadNotifications: unread,
-      recentSearches: ((me && me.recentSearches) || []).slice(0, 6),
-      topResource: topResource ? serializeResource(topResource) : null,
-      recentContributions: recent.map((r) => serializeResource(r, {}, { privateView: true })),
-      recentlyViewed: recentlyViewed.map((r) => serializeResource(r)),
-      recommended: recommended.map((r) => serializeResource(r, { reason: r._reason })),
-      recentlyUploaded: latest.map((r) => serializeResource(r)),
-      verifiedNotes: verifiedNotes.map((r) => serializeResource(r)),
-      popularSubjects: popularSubjects.map((p) => ({ id: String(p._id), name: p.name, course: p.course, semester: p.semester, notes: p.notes, downloads: p.downloads })),
+      needsSetup,
+      group: group ? serializeGroup(group) : null,
+      yearOfStudy: prefs.yearOfStudy || null,
+      semester: prefs.semester || null,
+      subjects: subjects.map((s) => serializeSubject(s)),
+      continueReading: recentViews
+        .map((v) => v.material)
+        .filter((m) => m && m.moderationStatus === 'listed')
+        .map((m) => serializeMaterial(m, { viewer: req.user })),
+      savedCount,
+      myUploadCounts: Object.fromEntries(myCounts.map((c) => [c._id, c.count])),
+      unreadNotifications,
     },
   });
 });
 
-// GET /api/dashboard/contributions?status=&page=&limit=  — everything the user uploaded, any status
-exports.listContributions = asyncHandler(async (req, res) => {
-  const { status, verification } = req.query;
-  const { page, limit, skip } = parsePagination(req.query);
-  const filter = { uploader: req.user._id };
-  if (status) filter.status = status;
-  if (verification) filter.verificationStatus = verification;
+/**
+ * GET /api/dashboard/recommendations
+ * Based on what the student has actually viewed and which units they are
+ * missing material for. No fabricated statistics.
+ */
+const recommendations = asyncHandler(async (req, res) => {
+  const views = await ViewHistory.find({ user: req.user._id }).sort({ viewedAt: -1 }).limit(20).select('subject');
+  const subjectIds = [...new Set(views.map((v) => String(v.subject)).filter(Boolean))];
 
-  const [resources, total] = await Promise.all([
-    Resource.find(filter).select(LIST_FIELDS).sort({ createdAt: -1 }).skip(skip).limit(limit).populate(POPULATE).lean(),
-    Resource.countDocuments(filter),
-  ]);
+  const prefs = req.user.preferences || {};
+  const filter = { ...publicMatch(), verificationStatus: 'verified' };
+  if (subjectIds.length) filter.subject = { $in: subjectIds };
+  else if (prefs.group) filter.group = prefs.group;
 
-  res.json({ success: true, data: resources.map((r) => serializeResource(r, {}, { privateView: true })), pagination: paginationMeta(page, limit, total) });
-});
+  const picks = await Material.find(filter).sort({ score: -1 }).limit(8);
 
-// GET /api/dashboard/leaderboard — top contributors (public)
-exports.leaderboard = asyncHandler(async (req, res) => {
-  const top = await User.find({ isActive: true, role: 'student', reputation: { $gt: 0 } }).sort({ reputation: -1 }).limit(10).select('name university course reputation');
-  const counts = await Resource.aggregate([
-    { $match: { uploader: { $in: top.map((u) => u._id) }, ...PUBLIC_MATCH } },
-    { $group: { _id: '$uploader', uploads: { $sum: 1 }, downloads: { $sum: '$downloadCount' } } },
-  ]);
-  const byUser = new Map(counts.map((c) => [String(c._id), c]));
+  // Units in the student's own subjects that still have nothing in them.
+  let gaps = [];
+  if (prefs.group) {
+    const subjects = await Subject.find({ group: prefs.group, isActive: true, ...(prefs.semester ? { $or: [{ semester: prefs.semester }, { semester: null }] } : {}) }).limit(40);
+    for (const subject of subjects) {
+      for (const unit of subject.units) {
+        if (!unit.materialCount) {
+          gaps.push({ subjectId: String(subject._id), subjectName: subject.name, unitId: String(unit._id), unitNumber: unit.number, unitName: unit.name });
+        }
+      }
+    }
+    gaps = gaps.slice(0, 10);
+  }
 
   res.json({
     success: true,
-    data: top.map((u, i) => ({
-      rank: i + 1,
-      id: idOf(u),
-      name: u.name,
-      university: u.university,
-      course: u.course,
-      reputation: u.reputation,
-      badge: badgeFor(u.reputation),
-      uploads: (byUser.get(String(u._id)) || {}).uploads || 0,
-      downloads: (byUser.get(String(u._id)) || {}).downloads || 0,
-    })),
+    data: { materials: picks.map((m) => serializeMaterial(m, { viewer: req.user })), emptyUnits: gaps },
   });
 });
+
+/**
+ * GET /api/dashboard/coverage?subjectId=
+ * Syllabus coverage heat map: for each unit, how many materials exist in each
+ * of the four categories, and how many are verified.
+ */
+const coverage = asyncHandler(async (req, res) => {
+  const { requireObjectId } = require('../middleware/validate');
+  const { CATEGORIES } = require('../config/constants');
+  const subjectId = requireObjectId(req.query.subjectId, 'subjectId');
+  const subject = await Subject.findById(subjectId);
+  if (!subject) return res.status(404).json({ success: false, message: 'That subject does not exist' });
+
+  const rows = await Material.aggregate([
+    { $match: { subject: subject._id, ...publicMatch() } },
+    {
+      $group: {
+        _id: { unit: '$unit', category: '$category' },
+        count: { $sum: 1 },
+        verified: { $sum: { $cond: [{ $and: [{ $eq: ['$verificationStatus', 'verified'] }, { $eq: ['$verification.verifiedRevision', '$revision'] }] }, 1, 0] } },
+      },
+    },
+  ]);
+  const lookup = new Map(rows.map((r) => [`${r._id.unit}|${r._id.category}`, r]));
+
+  res.json({
+    success: true,
+    data: {
+      subject: serializeSubject(subject, { includeUnits: false }),
+      categories: CATEGORIES,
+      units: subject.units.slice().sort((a, b) => a.number - b.number).map((unit) => ({
+        id: String(unit._id), number: unit.number, name: unit.name,
+        cells: CATEGORIES.map((c) => {
+          const hit = lookup.get(`${unit._id}|${c.value}`);
+          return { category: c.value, count: hit?.count || 0, verifiedCount: hit?.verified || 0 };
+        }),
+      })),
+    },
+  });
+});
+
+/** GET /api/dashboard/leaderboard — top contributors by reputation. */
+const leaderboard = asyncHandler(async (req, res) => {
+  const { User } = require('../models');
+  const { badgeFor } = require('../config/constants');
+  const users = await User.find({ isActive: true, role: 'student', reputation: { $gt: 0 } })
+    .sort({ reputation: -1 }).limit(20).select('name reputation');
+  const counts = await Material.aggregate([
+    { $match: { uploader: { $in: users.map((u) => u._id) }, ...publicMatch() } },
+    { $group: { _id: '$uploader', uploads: { $sum: 1 }, verified: { $sum: { $cond: [{ $eq: ['$verificationStatus', 'verified'] }, 1, 0] } } } },
+  ]);
+  const byUser = new Map(counts.map((c) => [String(c._id), c]));
+  res.json({
+    success: true,
+    data: {
+      leaders: users.map((u, i) => ({
+        rank: i + 1, name: u.name, reputation: u.reputation, badge: badgeFor(u.reputation),
+        uploads: byUser.get(String(u._id))?.uploads || 0,
+        verified: byUser.get(String(u._id))?.verified || 0,
+      })),
+    },
+  });
+});
+
+module.exports = { studentDashboard, recommendations, coverage, leaderboard };

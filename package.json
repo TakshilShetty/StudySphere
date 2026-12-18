@@ -1,16 +1,27 @@
 {
-  "name": "studysphere-backend",
-  "version": "1.0.0",
-  "description": "StudySphere: smart academic notes sharing platform (Express + MongoDB API)",
+  "name": "studysphere-v2",
+  "version": "2.0.0",
+  "description": "StudySphere V2 - academic resource platform for engineering students (Express + MongoDB API + React client)",
   "main": "server.js",
+  "private": true,
+  "engines": { "node": ">=18" },
   "scripts": {
     "start": "node server.js",
     "dev": "nodemon server.js",
-    "seed": "node seed.js",
-    "seed:admin": "node seed.js --admin-only",
+    "db:init": "node scripts/db-init.js",
+    "db:validate": "node scripts/db-validate.js",
+    "db:reset": "node scripts/db-reset.js",
+    "seed:academics": "node scripts/seed-academics.js",
+    "seed:materials": "node scripts/seed-materials.js",
+    "seed:admin": "node scripts/seed-admin.js",
     "create:senior": "node scripts/create-senior.js",
-    "migrate": "node scripts/migrate.js",
-    "test": "node --test --test-concurrency=1 tests/*.test.js"
+    "test": "node --test --test-concurrency=1 tests/unit/*.test.js tests/api/*.test.js",
+    "test:unit": "node --test --test-concurrency=1 tests/unit/*.test.js",
+    "test:api": "node --test --test-concurrency=1 tests/api/*.test.js",
+    "client:install": "npm --prefix client install",
+    "client:dev": "npm --prefix client run dev",
+    "client:build": "npm --prefix client run build",
+    "build": "npm run client:build"
   },
   "dependencies": {
     "bcryptjs": "^3.0.3",
@@ -29,9 +40,5 @@
     "mongodb-memory-server": "^12.0.0",
     "nodemon": "^3.1.14",
     "supertest": "^7.3.2"
-  },
-  "private": true,
-  "engines": {
-    "node": ">=18"
   }
 }
