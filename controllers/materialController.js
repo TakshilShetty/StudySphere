@@ -72,14 +72,24 @@ const getMaterial = asyncHandler(async (req, res) => {
   if (!material) throw new AppError('That material could not be found', 404);
   if (!canView(material, req.user)) throw new AppError('That material could not be found', 404);
 
-  // View history is per user, counted once per material.
+  // View history is per user, counted once per material. Two requests for the
+  // same page at the same moment (React StrictMode in development, two tabs,
+  // a double click) can both try to insert the first record; MongoDB then
+  // rejects one with a duplicate-key error. Retry once, and never let view
+  // tracking stop the material from opening.
   if (req.user) {
-    await ViewHistory.updateOne(
+    const recordView = () => ViewHistory.updateOne(
       { user: req.user._id, material: material._id },
       { $set: { viewedAt: new Date(), subject: material.subject?._id || material.subject }, $inc: { viewCount: 1 } },
       { upsert: true }
     );
-    await Material.updateOne({ _id: material._id }, { $inc: { viewCount: 1 } });
+    try {
+      await recordView();
+    } catch (err) {
+      if (err && err.code === 11000) await recordView().catch(() => {});
+      else console.warn('[materials] could not record view:', err.message);
+    }
+    await Material.updateOne({ _id: material._id }, { $inc: { viewCount: 1 } }).catch(() => {});
   }
 
   const [history, related, myReview, bookmarked] = await Promise.all([
